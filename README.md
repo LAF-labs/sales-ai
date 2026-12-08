@@ -15,14 +15,32 @@
 | [docs/design/04-knowledge-loop.md](docs/design/04-knowledge-loop.md) | 영업 지식과 리더 승인 기반의 개선 루프 |
 | [docs/design/05-evaluation.md](docs/design/05-evaluation.md) | 단계별 지표, 정답 라벨, 기준값 보정, 올리는 관문 |
 | [docs/design/06-open-decisions.md](docs/design/06-open-decisions.md) | 결정이 필요한 항목, 가정, 하지 않기로 한 것 |
+| [docs/design/07-build-decisions.md](docs/design/07-build-decisions.md) | 검토를 통과한 영역의 구현 결정(후보 비교와 근거 숫자) |
 | [docs/adr/](docs/adr/) | 큰 결정의 기록 |
 
 ## DB 스키마
 
 ```
-db/schema/   010 기반(역할, 컨텍스트, RLS 도우미) → 020 플랫폼 → 030 조직과 설정 → 040 지식
+db/schema/   010 기반(역할, 서명된 컨텍스트, RLS 도우미) → 020 플랫폼 → 030 조직과 설정 → 040 지식
              → 050 영업 업무 → 060 AI 기록 → 070 반입 구역 → 080 분석 뷰 → 090 규칙 검사
-db/tests/    격리 테스트와 변이 검사
+             → 100 온톨로지 통계 → 110 고객 카드 → 120 다음 통화 시점과 작업 목록
+db/tests/    격리, 통계, 카드, 일정 시험과 변이 검사
+```
+
+## 응용 코드
+
+```
+packages/db              DB 접근의 유일한 문. 서명된 컨텍스트를 건 거래(withTenant, withAnalytics)
+packages/analytics-gate  모델이 쓴 SQL의 관문(실제 파서, 허용목록, 감싼 뒤 다시 읽기)과 실행기
+scripts/check-deps.mjs   패키지 사이 의존 규칙(DB 드라이버와 AI SDK의 자리, 순수 영역)
+```
+
+Node 22.18 이상(TypeScript를 그대로 실행한다):
+
+```bash
+npm ci
+npm run typecheck && npm run check:deps && npm test
+PG_BIN=/usr/lib/postgresql/16/bin npm run test:int   # 임시 DB를 띄워 통합 시험
 ```
 
 검증(PostgreSQL 16 이상의 서버 실행 파일이 필요하다. root로는 실행되지 않는다):

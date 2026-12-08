@@ -179,7 +179,7 @@ end $$;
 
 -- 쉬는 개념 전환. 판단 질문(Jev)의 개념 목록을 줄여 원가와 잡음을 줄인다.
 --   active -> dormant  최근 dormant_after_days(기본 56일) 동안 현재 관찰이 없고, 그만큼 오래된 상태일 때
---   dormant -> active  쉬게 된 뒤 관찰이 다시 생겼을 때(추출 단계의 개념 목록에는 dormant도 남아 있다)
+--   dormant -> active  쉬게 된 뒤 관찰이 다시 생겼을 때(프롬프트의 개념 목록에는 dormant도 그대로 있다)
 create or replace function kb.refresh_concept_status(p_now timestamptz default now()) returns int
 language plpgsql as $$
 declare

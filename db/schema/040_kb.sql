@@ -22,7 +22,8 @@ create table kb.concept (
   label        text not null,
   description  text not null default '',   -- 판단 질문의 기준 문구로 쓰인다
   parent_id    uuid,
-  -- active: 판단 질문에 들어간다. dormant: 8주 동안 관찰이 없어 판단 질문에서 뺐다(추출 목록에는 남아 다시 나오면 active로).
+  -- active: 쓰인다. dormant: 8주 동안 관찰이 없다. 프롬프트의 개념 목록에서는 빼지 않고(빼면 앞부분이 바뀌어 캐시가 깨진다)
+  -- 브리프, 짚을 포인트, 대시보드 축에서 코드가 무시한다. 다시 관찰되면 active로 돌아온다.
   status       text not null default 'active' check (status in ('candidate', 'active', 'dormant', 'retired')),
   status_changed_at timestamptz not null default now(),
   origin       text not null default 'pack' check (origin in ('pack', 'leader', 'ai_proposal')),

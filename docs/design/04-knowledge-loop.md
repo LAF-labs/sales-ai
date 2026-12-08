@@ -6,7 +6,7 @@
 
 | 층 | 테이블 | 내용 | 누가 바꾸나 |
 |---|---|---|---|
-| 개념과 관계 | `kb.concept`, `kb.concept_relation` | 통화에서 관찰할 수 있는 것의 이름(거절 사유, 필요, 구매 신호, 고객 유형, 응대 방식)과 그 사이의 관계 | 개념은 리더. 관계의 통계는 코드 |
+| 개념과 관계 | `kb.concept`, `kb.concept_relation`, `kb.relation_stat` | 통화에서 관찰할 수 있는 것의 이름(거절 사유, 필요, 구매 신호, 고객 유형, 응대 방식)과 그 사이의 관계 | 개념과 관계는 리더. 통계는 코드(`kb.relation_stat` 한 곳) |
 | 교훈 | `kb.lesson` | 브리프에 끼워 넣는 한두 문장의 지식. 적용 조건과 근거를 가진다. | 리더(AI의 제안을 승인) |
 | 플레이북 | `kb.playbook`, `kb.playbook_version` | 상품별 응대 안내. 버전으로 관리한다. | 리더 |
 
@@ -18,7 +18,7 @@
 flowchart LR
   A[통화] --> B[관찰과 결과<br/>ai.observation, core.call]
   B --> C[야간 집계<br/>SQL]
-  C --> D[개념 관계 통계<br/>kb.concept_relation.stats]
+  C --> D[개념 관계 통계<br/>kb.relation_stat 스냅숏]
   D --> E[주간 개선안 초안<br/>Claude 묶음 처리]
   E --> F[자동 점검<br/>표본, 근거, 개인정보]
   F --> G[리더 검토<br/>승인, 수정, 반려]
@@ -45,7 +45,7 @@ flowchart LR
 | 재통화 간격 × 결과 | 차수 간격대별 연결률과 전환율 |
 | 광고 × 유형 × 결과 | 캠페인별 유입 고객의 유형과 전환 |
 
-`concept_relation.stats`에 표본 수, 전환 수, 기준 대비 차이, 신뢰구간, 집계 기간을 저장한다.
+`kb.relation_stat`에 날짜(`as_of`)별로 문의 수, 확률 가중한 유효 문의 수와 성사 수(`n_eff`, `s_eff`), 사전값과 그 출처, 축소한 비율, 사후 분포 `Beta(α, β)`를 저장한다. 계산 규칙(계층 축소, 결과 뒤 개념 제외, 화법의 시점)은 [07-build-decisions.md](07-build-decisions.md) 3장.
 
 통계를 읽을 때의 규칙:
 

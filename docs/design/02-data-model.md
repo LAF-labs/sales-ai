@@ -78,6 +78,9 @@ call app.rls('core.call',
 | `core.transcript` | 보이는 문의에 딸린 것 | 시스템만 |
 | `ai.call_analysis`, `ai.brief` | 보이는 문의에 딸린 것 | 시스템, 그리고 보이는 것에 대한 수정(요약 고치기, 브리프 평가) |
 | `ai.judgment`, `ai.observation` | 보이는 문의에 딸린 것 | 시스템. 사람은 `decided_by = 'human'`인 행만 넣을 수 있다. |
+| `ai.customer_card` | 보이는 문의가 하나라도 있는 연락처의 카드(이전 문의의 요약 포함, [ADR 0008](../adr/0008-judge-pass-and-customer-card.md)) | 시스템만. 사람의 수정은 `ai.correction`으로 |
+| `ai.correction` | 보이는 문의에 딸린 것 | 본인 이름으로, 보이는 문의와 그 연락처에 대해서만 |
+| `ai.judge_pass`, `ai.concept_mention`, `kb.relation_stat` | 볼 수 없음(통계는 리더 이상이 `analytics.concept_stats`로) | 시스템만 |
 | `core.rep_daily_stats` | 본인 것 | 시스템만 |
 | `kb.concept`, `kb.playbook` | 전부 | 리더 이상 |
 | `kb.playbook_version` | 활성 버전 | 리더 이상 |
@@ -176,7 +179,10 @@ stateDiagram-v2
 |---|---|---|
 | `ai.run` | 모델 호출 한 번 | 비용, 지연, 실제 응답한 모델 버전. 본문은 저장하지 않는다. 월별 분할 |
 | `ai.call_analysis` | 통화 한 건의 요약과 추출한 사실 | 사실마다 근거 구간을 가진다. 영업사원이 고치면 `edited_by`가 남는다. |
-| `ai.judgment` | 닫힌 질문 하나의 답 | 누가 정했는지(`jev`, `llm`, `human`, `rule`), 확신도, 쓴 기준값, 상위 단계로 넘겼는지와 그 이유, 1차 결과 |
+| `ai.judge_pass` | Jev 요청 한 건의 답 전체(통화당, 질문 묶음당 한 행) | 질문 묶음(`platform.question_set`)과 모델 버전. 통화 대상의 Jev 판단은 여기에만 있다 |
+| `ai.judgment` | 상위 단계로 넘긴 항목, 사람의 판단, 통화가 아닌 대상 | 누가 정했는지(`llm`, `human`, `rule`), 확신도, 쓴 기준값, 넘긴 이유, 1차 결과 |
+| `ai.customer_card` | 연락처 한 명의 카드 | 양식, 통화 추출, 사람 수정을 병합해 원천에서 매번 다시 계산. 같은 원천이면 같은 카드(해시) |
+| `ai.concept_mention` | 개념 목록에 없는 표현 | 개념 후보 제안의 재료 |
 | `ai.observation` | 통화에 개념이 나타났다는 기록 | 라벨링의 결과. 지식 통계의 재료 |
 | `ai.brief` | 통화 전 참고 자료 | 쓴 근거와 플레이북 버전, 출력 점검 결과, 영업사원의 평가 |
 | `ai.correction` | 사람이 AI 결과를 고친 기록 | 이전 값과 이후 값 |
@@ -233,6 +239,8 @@ flowchart LR
 | `analytics.call_concepts` | 통화와 개념의 쌍. 어떤 거절 사유와 신호가 나왔는지 |
 | `analytics.follow_up_facts` | 재통화 권장과 확정, 권장을 따랐는지, 완료 여부 |
 | `analytics.rep_daily` | 영업사원별 일일 성과 |
+| `analytics.card_facts` | 고객 카드의 사실 한 개당 한 줄. 키, 범위, 출처, 충돌, 오래됨 |
+| `analytics.concept_stats` | 가장 최근 스냅숏의 개념·관계 통계. 문의 수, 유효 문의 수(가중), 축소한 비율 |
 
 뷰에는 이름, 전화번호, 전사 본문이 없다. 뷰의 열 이름과 의미는 관리자 질의의 의미 사전이 된다([03-ai-layer.md](03-ai-layer.md) 8장).
 
