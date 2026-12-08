@@ -1,0 +1,12 @@
+{
+  "name": "@sales-ai/analytics-gate",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@sales-ai/db": "*",
+    "libpg-query": "^18.3.0"
+  }
+}

@@ -89,6 +89,42 @@ select
 from core.rep_daily_stats d
 join core.membership m on m.tenant_id = d.tenant_id and m.id = d.membership_id;
 
+-- 고객 카드의 사실 항목. 개인정보 항목은 추출 대상이 될 수 없으므로(core.custom_field_def의 CHECK) 여기에도 없다.
+create view analytics.card_facts as
+select
+  k.contact_id,
+  f ->> 'key'                     as fact_key,
+  f ->> 'scope'                   as scope,
+  f #>> '{value}'                 as value,
+  f ->> 'source'                  as source,
+  (f ->> 'at')::timestamptz       as observed_at,
+  (f ? 'conflict')                as has_conflict
+from ai.customer_card k
+cross join lateral jsonb_array_elements(k.card -> 'facts') f;
+
+-- 개념 관계 통계의 최신 묶음. 숫자는 kb.relation_stat에서만 온다.
+create view analytics.concept_stats as
+select
+  r.as_of,
+  r.window_days,
+  r.metric,
+  cc.ctype        as context_type,
+  cc.key          as context_key,
+  cc.label        as context_label,
+  sc.key          as talk_track_key,
+  sc.label        as talk_track_label,
+  r.n_leads,
+  r.n_eff,
+  r.s_eff,
+  r.rate_raw,
+  r.rate_shrunk,
+  r.prior_rate,
+  r.prior_source
+from kb.relation_stat r
+left join kb.concept cc on cc.tenant_id = r.tenant_id and cc.id = r.context_concept_id
+left join kb.concept sc on sc.tenant_id = r.tenant_id and sc.id = r.subject_concept_id
+where r.as_of = (select max(r2.as_of) from kb.relation_stat r2 where r2.tenant_id = r.tenant_id);
+
 reset role;
 
 grant select on all tables in schema analytics to app_analytics;

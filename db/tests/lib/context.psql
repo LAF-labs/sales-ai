@@ -1,0 +1,36 @@
+-- 테스트용 컨텍스트 도우미. 각 테스트 파일 맨 위에서 \ir lib/context.psql 로 불러온다(슈퍼유저 세션).
+-- 시험용 서명 키(번호 1)를 넣고, 응용 서버(packages/db의 signContext)와 같은 방식으로 서명한 값을 SET LOCAL 한다.
+--   select pg_temp.enter(<고객사>, <구성원 또는 null>, <역할>);
+-- 서명은 이 연결(pid)과 지금 거래의 시작 시각에 묶이므로 거래마다 다시 불러야 한다.
+
+-- 시험용 로그인 역할
+do $$
+begin
+  if not exists (select 1 from pg_roles where rolname = 't_api')     then create role t_api     login in role app_rw;        end if;
+  if not exists (select 1 from pg_roles where rolname = 't_chat')    then create role t_chat    login in role app_analytics; end if;
+  if not exists (select 1 from pg_roles where rolname = 't_console') then create role t_console login in role app_platform;  end if;
+end $$;
+
+insert into app.context_key (id, secret) values (1, ext.gen_random_bytes(32)) on conflict (id) do nothing;
+
+-- 시험 역할 안에서도 서명을 만들 수 있게 소유자 권한으로 돈다(시험 전용. 운영에서는 응용 서버만 서명한다).
+create or replace function pg_temp.ctx_token(p_tenant uuid, p_membership uuid, p_role text, p_kid int default 1)
+returns text
+language sql security definer as $$
+  select concat_ws('.', 'v1', p_kid::text, p_tenant::text, coalesce(p_membership::text, ''), p_role,
+           encode(ext.hmac(
+             convert_to(concat_ws('|', 'v1', p_kid::text, p_tenant::text, coalesce(p_membership::text, ''), p_role,
+                                  b.pid::text, b.xact_us::text), 'UTF8'),
+             (select k.secret from app.context_key k where k.id = p_kid), 'sha256'), 'hex'))
+  from app.ctx_binding() b
+$$;
+
+-- 소유자(슈퍼유저) 권한으로 서명하고 넣는다. 시험 역할은 키를 읽을 수 없으므로 이렇게만 들어간다.
+create or replace function pg_temp.enter(p_tenant uuid, p_membership uuid, p_role text)
+returns void
+language plpgsql security definer as $$
+begin
+  perform set_config('app.ctx', pg_temp.ctx_token(p_tenant, p_membership, p_role), true);
+end $$;
+grant execute on function pg_temp.enter(uuid, uuid, text) to public;
+grant execute on function pg_temp.ctx_token(uuid, uuid, text, int) to public;

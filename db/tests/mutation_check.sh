@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 테스트가 실제로 잡아내는지 확인한다.
-# 스키마를 올린 뒤 격리 규칙을 일부러 하나씩 깨고, 격리 테스트가 실패하는지 본다.
+# 스키마를 올린 뒤 규칙을 일부러 하나씩 깨고, 테스트(db/tests/*.sql) 가운데 하나라도 실패하는지 본다.
 # 깨뜨렸는데도 테스트가 통과하면 "NOT CAUGHT"로 표시하고 종료 코드 1을 돌려준다.
 set -uo pipefail
 
@@ -20,7 +20,11 @@ while IFS= read -r MUT; do
   export PGHOST="$WORK" PGPORT="$PORT" PGUSER=postgres PGDATABASE=postgres
   for f in "$ROOT"/db/schema/*.sql; do psql -X -q -v ON_ERROR_STOP=1 -f "$f" >/dev/null; done
   psql -X -q -v ON_ERROR_STOP=1 -c "$MUT" >/dev/null
-  if psql -X -q -v ON_ERROR_STOP=1 -f "$ROOT/db/tests/010_isolation.sql" >/dev/null 2>"$WORK/err"; then
+  ok=1
+  for t in "$ROOT"/db/tests/*.sql; do
+    if ! psql -X -q -v ON_ERROR_STOP=1 -o /dev/null -f "$t" >/dev/null 2>"$WORK/err"; then ok=0; break; fi
+  done
+  if [[ "$ok" -eq 1 ]]; then
     echo "NOT CAUGHT $i: $MUT"
     missed=$((missed + 1))
   else
@@ -61,8 +65,24 @@ drop policy tenant_self on platform.tenant; create policy tenant_self on platfor
 alter table platform.source_route drop constraint source_route_lead_source_fk;
 # 틀 질문의 항목 구분을 고유 색인에서 뺀다
 drop index ai.judgment_one_current; create unique index judgment_one_current on ai.judgment (tenant_id, subject_type, subject_id, question_key) where is_current;
-# 라벨 1차 결과를 영업사원도 보게 한다
-drop policy tenant_select on ai.label_pass; create policy tenant_select on ai.label_pass for select using (tenant_id = (select app.tenant_id()));
+# 판단 문서를 영업사원도 보게 한다
+drop policy tenant_select on ai.judge_pass; create policy tenant_select on ai.judge_pass for select using (tenant_id = (select app.tenant_id()));
+# 컨텍스트 서명을 검사하지 않는다(형식만 맞으면 통과)
+create or replace function app.tenant_id() returns uuid language sql stable security definer set search_path = pg_catalog, pg_temp as $$ select app.ctx_part(3)::uuid $$;
+# 응용 역할에 서명 키를 읽게 한다
+grant select on app.context_key to app_rw;
+# 영업사원이 아무 연락처의 카드 사실이나 고칠 수 있게 한다
+drop policy tenant_insert on ai.correction; create policy tenant_insert on ai.correction for insert with check (tenant_id = (select app.tenant_id()) and membership_id = (select app.membership_id()));
+# 고객 카드를 고객사 전원이 보게 한다
+drop policy tenant_select on ai.customer_card; create policy tenant_select on ai.customer_card for select using (tenant_id = (select app.tenant_id()));
+# 통화의 Jev 1차 판단을 항목 행으로 넣을 수 있게 한다
+alter table ai.judgment drop constraint judgment_call_jev_in_pass;
+# 저장 전 사실 정리를 끈다
+drop trigger call_analysis_normalize on ai.call_analysis;
+# 개인정보 항목을 추출 대상으로 둘 수 있게 한다
+alter table core.custom_field_def drop constraint custom_field_fact_not_pii;
+# 사실 항목 상한을 없앤다
+drop trigger custom_field_fact_cap on core.custom_field_def;
 MUTATIONS
 
 echo "mutations: $i, not caught: $missed"

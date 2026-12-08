@@ -116,17 +116,35 @@ begin
     return next;
   end if;
 
-  -- 9. 소유자 권한으로 도는 함수(SECURITY DEFINER)는 분석 역할이 실행할 수 없어야 한다
+  -- 9. 소유자 권한으로 도는 함수(SECURITY DEFINER)는 분석 역할이 실행할 수 없어야 한다.
+  --    예외는 app.tenant_id() 하나다. 서명을 검사해 고객사 id만 돌려주고, 모든 정책이 이 함수를 부르므로
+  --    분석 역할도 실행 권한이 있어야 뷰를 읽을 수 있다.
   for t in
     select n.nspname, p.proname, p.oid
     from pg_proc p join pg_namespace n on n.oid = p.pronamespace
     where p.prosecdef and n.nspname in ('app', 'platform', 'core', 'ai', 'kb', 'intake', 'analytics')
+      and p.oid <> 'app.tenant_id()'::regprocedure
   loop
     if has_function_privilege('app_analytics', t.oid, 'execute') then
       problem := format('%I.%I: app_analytics가 SECURITY DEFINER 함수를 실행할 수 있음', t.nspname, t.proname);
       return next;
     end if;
   end loop;
+
+  -- 10. 컨텍스트 서명 키는 어떤 응용 역할도 읽을 수 없어야 한다
+  if has_table_privilege('app_rw', 'app.context_key', 'select')
+     or has_table_privilege('app_analytics', 'app.context_key', 'select')
+     or has_table_privilege('app_platform', 'app.context_key', 'select')
+     or has_table_privilege('app_maint', 'app.context_key', 'select') then
+    problem := 'app.context_key를 응용 역할이 읽을 수 있음';
+    return next;
+  end if;
+
+  -- 11. 확장 함수(ext 스키마)는 소유자만 쓴다. 응용 역할이 hmac 등을 직접 부를 이유가 없다
+  if has_schema_privilege('app_rw', 'ext', 'usage') or has_schema_privilege('app_analytics', 'ext', 'usage') then
+    problem := 'ext 스키마가 응용 역할에 열려 있음';
+    return next;
+  end if;
 end $$;
 
 -- 월별 분할 조각 만들기(감사 기록, 모델 호출 기록).

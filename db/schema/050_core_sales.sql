@@ -2,7 +2,9 @@
 -- 영업 업무 데이터: 거래처, 연락처, 문의(리드), 배정 이력, 통화, 녹음 업로드, 전사, 재통화, 성과 집계, 감사 기록.
 -- 전사 본문은 구간마다 행을 두지 않고 전사본 한 건에 암호화한 문서 하나로 둔다(행 수와 색인 부담을 줄인다).
 -- 열람 규칙: 리더 이상은 고객사 전체를, 영업사원은 본인에게 배정된 문의와 그에 딸린 기록만 본다.
---            이 규칙은 core.lead의 정책 하나에 있고, 딸린 테이블은 "보이는 문의에 속하는가"로 따라간다.
+--            이 규칙은 core.lead의 정책 하나에 있고, 딸린 테이블은 "보이는 문의에 속하는가"로 따라간다
+--            (app.rls_by_lead, app.rls_by_contact).
+-- 고객 카드는 문의가 아니라 연락처에 붙으므로 ai.customer_card에 있다(060_ai.sql, 계산은 110_customer_card.sql).
 
 set role app_owner;
 
@@ -69,7 +71,6 @@ create table core.lead (
   round_count             int not null default 0,         -- 대화가 성립한 통화 수(차수)
   max_rounds_override     int,                            -- 리더가 이 문의만 연장한 경우
   priority_score          real,                           -- 0~1, 접수 시 우선순위 판단
-  customer_card           jsonb not null default '{}',    -- 통화마다 갱신하는 고객 요약
   next_action_at          timestamptz,                    -- 다음에 할 일의 시각(목록 정렬용)
   outcome_reason_id       uuid,                           -- kb.concept(outcome_reason)
   closing_call_id         uuid,
@@ -218,6 +219,48 @@ create table core.transcript (
 create unique index transcript_one_current on core.transcript (tenant_id, call_id) where is_current;
 create index transcript_purge_due on core.transcript (tenant_id, created_at) where body_enc is not null;
 
+-- 정규화 슬롯: 모델이 고객의 말에서 뽑는 "언제"의 닫힌 형식. 날짜 계산은 코드가 한다(core.resolve_slot, 120_scheduling.sql).
+--   {"day":  {"kind": "weekday",  "weekday": 1~7(월~일), "week": "this" | "next" | "unspecified"}
+--          | {"kind": "relative", "amount": 0~365, "unit": "minute" | "hour" | "day" | "week" | "month"}
+--          | {"kind": "date",     "month": 1~12 또는 null, "day": 1~31}
+--          | {"kind": "period",   "period": "weekend" | "this_week" | "next_week" | "month_start" | "month_mid" | "month_end" | "next_month"}
+--          | {"kind": "none"},
+--    "part": "morning" | "lunch" | "afternoon" | "evening" | "night" | "any",
+--    "time": {"hour": 0~23, "minute": 0~59} 또는 null,
+--    "approx": true | false}
+-- JSON 정수 하나를 int로. 정수가 아니면 null. 형 변환 오류 없이 검사하려고 쓴다.
+create or replace function core.jsonb_int(j jsonb) returns int
+language sql immutable parallel safe as $$
+  select case when jsonb_typeof(j) = 'number' and (j #>> '{}') ~ '^-?[0-9]{1,9}$' then (j #>> '{}')::int end
+$$;
+
+create or replace function core.slot_is_valid(p jsonb) returns boolean
+language sql immutable parallel safe as $$
+  select coalesce(
+    jsonb_typeof(p) = 'object'
+    and not exists (select 1 from jsonb_object_keys(p) k where k not in ('day', 'part', 'time', 'approx'))
+    and jsonb_typeof(p -> 'day') = 'object'
+    and case p #>> '{day,kind}'
+          when 'weekday'  then core.jsonb_int(p #> '{day,weekday}') between 1 and 7
+                               and (p #>> '{day,week}') in ('this', 'next', 'unspecified')
+          when 'relative' then core.jsonb_int(p #> '{day,amount}') between 0 and 365
+                               and (p #>> '{day,unit}') in ('minute', 'hour', 'day', 'week', 'month')
+          when 'date'     then core.jsonb_int(p #> '{day,day}') between 1 and 31
+                               and (coalesce(jsonb_typeof(p #> '{day,month}'), 'null') = 'null'
+                                    or core.jsonb_int(p #> '{day,month}') between 1 and 12)
+          when 'period'   then (p #>> '{day,period}') in ('weekend', 'this_week', 'next_week',
+                                                          'month_start', 'month_mid', 'month_end', 'next_month')
+          when 'none'     then true
+          else false
+        end
+    and (p ->> 'part') in ('morning', 'lunch', 'afternoon', 'evening', 'night', 'any')
+    and (coalesce(jsonb_typeof(p -> 'time'), 'null') = 'null'
+         or (core.jsonb_int(p #> '{time,hour}') between 0 and 23
+             and core.jsonb_int(p #> '{time,minute}') between 0 and 59))
+    and jsonb_typeof(p -> 'approx') = 'boolean',
+  false)
+$$;
+
 -- 재통화. AI는 권장 구간과 안내할 내용을 채우고, 일정은 영업사원이 확정한다.
 create table core.follow_up (
   tenant_id            uuid not null references platform.tenant (id),
@@ -314,27 +357,15 @@ call app.rls('core.lead',
   '(select app.sees_all_content()) or assigned_membership_id = (select app.membership_id())');
 
 -- 보이는 문의에 딸린 기록만 보인다. core.lead의 정책이 하위 질의에도 그대로 적용된다.
-call app.rls('core.call',
-  '(select app.sees_all_content()) or exists (select 1 from core.lead l where l.tenant_id = {t}.tenant_id and l.id = {t}.lead_id)',
-  '(select app.sees_all_content()) or exists (select 1 from core.lead l where l.tenant_id = {t}.tenant_id and l.id = {t}.lead_id)');
-
-call app.rls('core.follow_up',
-  '(select app.sees_all_content()) or exists (select 1 from core.lead l where l.tenant_id = {t}.tenant_id and l.id = {t}.lead_id)',
-  '(select app.sees_all_content()) or exists (select 1 from core.lead l where l.tenant_id = {t}.tenant_id and l.id = {t}.lead_id)');
-
-call app.rls('core.recording_upload',
-  '(select app.sees_all_content()) or exists (select 1 from core.lead l where l.tenant_id = {t}.tenant_id and l.id = {t}.lead_id)',
-  '(select app.sees_all_content()) or exists (select 1 from core.lead l where l.tenant_id = {t}.tenant_id and l.id = {t}.lead_id)');
+call app.rls_by_lead('core.call',             '(select app.sees_all_content()) or {visible}');
+call app.rls_by_lead('core.follow_up',        '(select app.sees_all_content()) or {visible}');
+call app.rls_by_lead('core.recording_upload', '(select app.sees_all_content()) or {visible}');
 
 -- 전사본은 워커만 쓴다.
-call app.rls('core.transcript',
-  '(select app.sees_all_content()) or exists (select 1 from core.lead l where l.tenant_id = {t}.tenant_id and l.id = {t}.lead_id)',
-  '(select app.is_system())');
+call app.rls_by_lead('core.transcript', '(select app.is_system())');
 
 -- 연락처와 거래처: 보이는 문의에 연결된 것만.
-call app.rls('core.contact',
-  '(select app.sees_all_content()) or exists (select 1 from core.lead l where l.tenant_id = {t}.tenant_id and l.contact_id = {t}.id)',
-  '(select app.sees_all_content()) or exists (select 1 from core.lead l where l.tenant_id = {t}.tenant_id and l.contact_id = {t}.id)');
+call app.rls_by_contact('core.contact', '(select app.sees_all_content()) or {visible}', 'id');
 
 call app.rls('core.account',
   '(select app.sees_all_content()) or exists (select 1 from core.contact c where c.tenant_id = {t}.tenant_id and c.account_id = {t}.id)',

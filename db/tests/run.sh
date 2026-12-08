@@ -23,12 +23,12 @@ export PGDATABASE=sales_ai_test
 
 for f in "$ROOT"/db/schema/*.sql; do
   echo "schema: $(basename "$f")"
-  $PSQL -f "$f"
+  $PSQL -o /dev/null -f "$f"
 done
 
 for f in "$ROOT"/db/tests/*.sql; do
   echo "test:   $(basename "$f")"
-  $PSQL -f "$f"
+  $PSQL -o /dev/null -f "$f"
 done
 
 echo "OK: 스키마 적용과 격리 테스트 통과"
