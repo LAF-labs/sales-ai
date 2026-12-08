@@ -20,9 +20,9 @@ export function mapUsage(u: RawUsage | null | undefined): Usage {
     input: u.input_tokens,
     output: u.output_tokens,
     cacheRead: u.cache_read_input_tokens ?? 0,
-    // 나눠 받지 못하면 전부 5분 쓰기로 둔다(더 싼 쪽으로 잡지 않도록 1시간으로 두는 것이 맞다면 단가표에서 조정).
-    cacheWrite5m: w5 ?? (w1 === null ? (u.cache_creation_input_tokens ?? 0) : 0),
-    cacheWrite1h: w1 ?? 0,
+    // 나눠 받지 못하면 전부 1시간 쓰기로 둔다. 이 앱의 캐시 구획은 모두 1시간이고, 싼 5분 단가로 잡아 원가를 낮춰 보지 않는다.
+    cacheWrite5m: w5 ?? 0,
+    cacheWrite1h: w1 ?? (w5 === null ? (u.cache_creation_input_tokens ?? 0) : 0),
   };
 }
 

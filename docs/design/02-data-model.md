@@ -76,7 +76,7 @@ call app.rls('core.call',
 | `core.contact`, `core.account` | 보이는 문의에 연결된 것 | 연락처는 보이는 것만, 거래처는 리더 이상 |
 | `core.call`, `core.follow_up`, `core.recording_upload` | 보이는 문의에 딸린 것 | 같음 |
 | `core.transcript` | 보이는 문의에 딸린 것 | 시스템만 |
-| `ai.call_analysis`, `ai.brief` | 보이는 문의에 딸린 것 | 시스템, 그리고 보이는 것에 대한 수정(요약 고치기, 브리프 평가) |
+| `ai.call_analysis`, `ai.brief` | 보이는 문의에 딸린 것. 그림자 분석(`mode = 'shadow'`)은 보지 못한다 | 시스템, 그리고 보이는 것에 대한 수정(요약 고치기, 브리프 평가) |
 | `ai.judgment`, `ai.observation` | 보이는 문의에 딸린 것 | 시스템. 사람은 `decided_by = 'human'`인 행만 넣을 수 있다. |
 | `ai.customer_card` | 보이는 문의가 하나라도 있는 연락처의 카드(이전 문의의 요약 포함, [ADR 0008](../adr/0008-judge-pass-and-customer-card.md)) | 시스템만. 사람의 수정은 `ai.correction`으로 |
 | `ai.correction` | 보이는 문의에 딸린 것 | 본인 이름으로, 보이는 문의와 그 연락처에 대해서만 |
@@ -87,6 +87,7 @@ call app.rls('core.call',
 | `kb.lesson` | 승인된 것 | 리더 이상 |
 | `kb.proposal`, `kb.experiment` | 볼 수 없음 | 리더 이상 |
 | `ai.run`, `ai.gold_label`, `ai.calibration` | 볼 수 없음 | 시스템, 리더 이상 |
+| `ai.stage_run`, `ai.decision`, `ai.prompt_block`, `ai.model_batch` | 볼 수 없음(리더 이상이 원가와 결정을 확인) | 시스템만 |
 | `core.audit_log` | 볼 수 없음 | 추가만 가능. 수정과 삭제 권한 자체가 없다. |
 
 영업사원이 직접 문의를 만드는 기능(수동 등록)은 API가 권한을 확인한 뒤 시스템 역할로 실행한다. 연락처와 문의를 한꺼번에 만들어야 해서 영업사원 역할의 쓰기 조건으로는 표현하지 않았다.
@@ -163,6 +164,7 @@ stateDiagram-v2
 - 통화 시도는 모두 `core.call`의 한 줄이다.
 - 대화가 성립했는지는 판단 J2(`conversation_class = 'conversation'`)로 정한다. 통화 시간만으로 정하지 않는다. 짧아도 대화일 수 있고 길어도 음성 사서함일 수 있다.
 - 대화가 성립한 통화에만 `round_no`를 순서대로 붙이고 `lead.round_count`를 올린다. 한 문의 안에서 차수는 유일하다(부분 유일 색인).
+- 붙이는 곳은 `core.label_call` 하나다(시스템만, 통화 행을 잠그고). 같은 통화를 다시 분류해도 차수는 한 번만 붙고, 사람이 정한 결과(`outcome_source = 'human'`)는 덮지 않는다. AI 분류의 출처는 `jev`, `llm`, `rule`만 받는다.
 - 최대 차수는 `follow_up_policy.max_rounds`(기본 3)이고, 리더가 문의 하나만 연장하면 `lead.max_rounds_override`에 적는다.
 
 ### 8.3 재통화 (`core.follow_up.status`)
@@ -178,16 +180,20 @@ stateDiagram-v2
 | 테이블 | 한 줄의 의미 | 특징 |
 |---|---|---|
 | `ai.run` | 모델 호출 한 번 | 비용, 지연, 실제 응답한 모델 버전. 본문은 저장하지 않는다. 월별 분할 |
-| `ai.call_analysis` | 통화 한 건의 요약과 추출한 사실 | 사실마다 근거 구간을 가진다. 영업사원이 고치면 `edited_by`가 남는다. |
-| `ai.judge_pass` | Jev 요청 한 건의 답 전체(통화당, 질문 묶음당 한 행) | 질문 묶음(`platform.question_set`)과 모델 버전. 통화 대상의 Jev 판단은 여기에만 있다 |
+| `ai.call_analysis` | 통화 한 건의 요약과 추출한 사실 | 사실마다 근거 구간을 가진다. 영업사원이 고치면 `edited_by`가 남는다. 그림자 프롬프트의 결과는 `mode = 'shadow'`로 남고 현재 판이 되지 않는다. 코드가 버린 항목 수는 `drop_counts.code` |
+| `ai.judge_pass` | Jev 요청 한 건의 답 전체(통화당, 질문 묶음당 한 행) | 질문 묶음(`platform.question_set`)과 모델 버전. 통화 대상의 Jev 판단은 여기에만 있다. Jev가 실패해 대체 과제가 답했으면 `source = 'llm'`. 그림자 묶음은 `mode = 'shadow'` |
 | `ai.judgment` | 상위 단계로 넘긴 항목, 사람의 판단, 통화가 아닌 대상 | 누가 정했는지(`llm`, `human`, `rule`), 확신도, 쓴 기준값, 넘긴 이유, 1차 결과 |
-| `ai.customer_card` | 연락처 한 명의 카드 | 양식, 통화 추출, 사람 수정을 병합해 원천에서 매번 다시 계산. 같은 원천이면 같은 카드(해시) |
+| `ai.customer_card` | 연락처 한 명의 카드 | 양식, 통화 추출, 사람 수정을 병합해 원천에서 매번 다시 계산. 같은 원천이면 같은 카드(해시). 통화를 읽을 때는 저장된 판이 아니라 그 통화 시작 전의 원천으로 계산한 카드를 쓴다(`ai.build_customer_card(연락처, 기준 시각)`) |
 | `ai.concept_mention` | 개념 목록에 없는 표현 | 개념 후보 제안의 재료 |
 | `ai.observation` | 통화에 개념이 나타났다는 기록 | 라벨링의 결과. 지식 통계의 재료 |
 | `ai.brief` | 통화 전 참고 자료 | 쓴 근거와 플레이북 버전, 출력 점검 결과, 영업사원의 평가 |
 | `ai.correction` | 사람이 AI 결과를 고친 기록 | 이전 값과 이후 값 |
 | `ai.gold_label` | 정답 라벨 | 보정용과 시험용으로 처음부터 나눈다. |
 | `ai.calibration` | 질문과 모델 버전별 기준값 | 표본 수와 그 기준에서의 정확도를 함께 둔다. |
+| `ai.stage_run` | 통화 한 건의 단계 실행 한 번 | (통화, 단계, 단계 버전, 입력 해시)의 첫 성공이 정본. 결과 행의 id만 가리킨다 |
+| `ai.decision` | 코드가 내린 결정 한 건(대조, 재통화 시점, 포인트 계획) | 정책 버전, 입력 id, 난수, 출력. 같은 입력이면 한 행 |
+| `ai.next_point` | 다음 통화에서 짚을 포인트 | 차수, 차선(실시간·배치), 근거 구간. 그림자는 `mode = 'shadow'` |
+| `ai.model_batch` | 모델 배치 제출 한 건 | 사업자 배치 id와 항목의 id만. 요청 본문은 두지 않는다(같은 입력으로 다시 만들 수 있다) |
 
 다시 실행해 새 결과가 생기면 이전 행을 지우지 않고 `is_current = false`로 둔다. 현재 값은 부분 유일 색인으로 하나만 있다. 어떤 브리프가 어떤 판단을 보고 만들어졌는지 나중에 되짚을 수 있다.
 

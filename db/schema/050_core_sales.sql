@@ -379,6 +379,4 @@ create policy tenant_select on core.audit_log for select
   using (tenant_id = (select app.tenant_id()) and (select app.sees_all_content()));
 grant select, insert on core.audit_log to app_rw;
 
--- 아웃박스: 누구나 추가, 발행은 워커만.
-
 reset role;
