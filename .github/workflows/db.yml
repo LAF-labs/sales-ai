@@ -1,0 +1,29 @@
+name: db
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - "db/**"
+      - ".github/workflows/db.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  isolation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: PostgreSQL 서버 실행 파일 찾기
+        run: |
+          if ! ls -d /usr/lib/postgresql/*/bin >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y postgresql
+          fi
+          echo "PG_BIN=$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -n 1)" >> "$GITHUB_ENV"
+      - name: 스키마 적용과 격리 테스트
+        run: db/tests/run.sh
+      - name: 변이 검사
+        run: db/tests/mutation_check.sh

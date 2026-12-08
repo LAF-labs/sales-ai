@@ -1,0 +1,149 @@
+-- 090_guards.sql
+-- 격리 규칙이 스키마 전체에서 지켜지는지 검사하는 함수. CI와 마이그레이션 뒤에 실행한다.
+-- 문제가 없으면 아무 행도 돌려주지 않는다.
+
+set role app_owner;
+
+create or replace function app.check_tenant_invariants()
+returns table (problem text)
+language plpgsql as $$
+declare
+  t record;
+  fk record;
+begin
+  for t in
+    select c.oid, n.nspname, c.relname, c.relkind, c.relrowsecurity, c.relforcerowsecurity, c.relispartition
+    from pg_class c
+    join pg_namespace n on n.oid = c.relnamespace
+    where n.nspname in ('core', 'ai', 'kb') and c.relkind in ('r', 'p')
+  loop
+    -- 1. tenant_id 컬럼이 있고 NOT NULL인가
+    if not exists (
+      select 1 from pg_attribute a
+      where a.attrelid = t.oid and a.attname = 'tenant_id' and a.attnotnull and not a.attisdropped
+    ) then
+      problem := format('%I.%I: tenant_id NOT NULL 컬럼이 없음', t.nspname, t.relname);
+      return next;
+      continue;
+    end if;
+
+    if t.relispartition then
+      -- 분할 조각은 부모를 통해서만 접근한다. 직접 권한이 있으면 안 된다.
+      if has_table_privilege('app_rw', t.oid, 'select') or has_table_privilege('app_analytics', t.oid, 'select') then
+        problem := format('%I.%I: 분할 조각에 직접 권한이 있음', t.nspname, t.relname);
+        return next;
+      end if;
+      continue;
+    end if;
+
+    -- 2. RLS가 켜져 있고 소유자에게도 강제되는가
+    if not (t.relrowsecurity and t.relforcerowsecurity) then
+      problem := format('%I.%I: RLS가 켜져 있지 않거나 FORCE가 아님', t.nspname, t.relname);
+      return next;
+    end if;
+
+    -- 3. 정책이 있고, 모든 정책이 고객사 조건을 포함하는가
+    if not exists (select 1 from pg_policy p where p.polrelid = t.oid) then
+      problem := format('%I.%I: 정책이 없음', t.nspname, t.relname);
+      return next;
+    end if;
+    if exists (
+      select 1 from pg_policy p
+      where p.polrelid = t.oid
+        and coalesce(pg_get_expr(p.polqual, p.polrelid), pg_get_expr(p.polwithcheck, p.polrelid))
+            not like '%app.tenant_id()%'
+    ) or exists (
+      select 1 from pg_policy p
+      where p.polrelid = t.oid
+        and p.polwithcheck is not null
+        and pg_get_expr(p.polwithcheck, p.polrelid) not like '%app.tenant_id()%'
+    ) then
+      problem := format('%I.%I: 고객사 조건이 없는 정책이 있음', t.nspname, t.relname);
+      return next;
+    end if;
+
+    -- 4. tenant_id를 포함하는 유일 키가 있는가(복합 외래키의 대상)
+    if not exists (
+      select 1 from pg_constraint k
+      where k.conrelid = t.oid and k.contype in ('p', 'u')
+        and (select a.attnum from pg_attribute a where a.attrelid = t.oid and a.attname = 'tenant_id') = any (k.conkey)
+    ) then
+      problem := format('%I.%I: tenant_id를 포함한 유일 키가 없음', t.nspname, t.relname);
+      return next;
+    end if;
+
+    -- 5. 분석 역할은 기본 테이블을 직접 읽을 수 없어야 한다
+    if has_table_privilege('app_analytics', t.oid, 'select') then
+      problem := format('%I.%I: app_analytics가 기본 테이블을 직접 읽을 수 있음', t.nspname, t.relname);
+      return next;
+    end if;
+  end loop;
+
+  -- 6. 고객사 테이블끼리의 외래키는 양쪽 모두 tenant_id를 포함해야 한다
+  for fk in
+    select k.conname,
+           sn.nspname as src_schema, sc.relname as src_table,
+           tn.nspname as dst_schema, tc.relname as dst_table,
+           (select a.attnum from pg_attribute a where a.attrelid = sc.oid and a.attname = 'tenant_id') as src_tenant_att,
+           (select a.attnum from pg_attribute a where a.attrelid = tc.oid and a.attname = 'tenant_id') as dst_tenant_att,
+           k.conkey, k.confkey
+    from pg_constraint k
+    join pg_class sc on sc.oid = k.conrelid
+    join pg_namespace sn on sn.oid = sc.relnamespace
+    join pg_class tc on tc.oid = k.confrelid
+    join pg_namespace tn on tn.oid = tc.relnamespace
+    where k.contype = 'f'
+      and k.conparentid = 0
+      and sn.nspname in ('core', 'ai', 'kb')
+      and tn.nspname in ('core', 'ai', 'kb')
+  loop
+    if not (fk.src_tenant_att = any (fk.conkey) and fk.dst_tenant_att = any (fk.confkey)) then
+      problem := format('%I.%I -> %I.%I (%s): 외래키에 tenant_id가 빠짐',
+                        fk.src_schema, fk.src_table, fk.dst_schema, fk.dst_table, fk.conname);
+      return next;
+    end if;
+  end loop;
+
+  -- 7. 반입 구역은 API와 분석 역할에 닫혀 있어야 한다
+  if has_schema_privilege('app_rw', 'intake', 'usage') or has_schema_privilege('app_analytics', 'intake', 'usage') then
+    problem := 'intake 스키마가 app_rw 또는 app_analytics에 열려 있음';
+    return next;
+  end if;
+
+  -- 8. 분석 역할은 컨텍스트를 바꿀 수 없어야 한다
+  if has_function_privilege('app_analytics', 'pg_catalog.set_config(text, text, boolean)', 'execute') then
+    problem := 'app_analytics가 set_config를 실행할 수 있음';
+    return next;
+  end if;
+
+  -- 9. 소유자 권한으로 도는 함수(SECURITY DEFINER)는 분석 역할이 실행할 수 없어야 한다
+  for t in
+    select n.nspname, p.proname, p.oid
+    from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+    where p.prosecdef and n.nspname in ('app', 'platform', 'core', 'ai', 'kb', 'intake', 'analytics')
+  loop
+    if has_function_privilege('app_analytics', t.oid, 'execute') then
+      problem := format('%I.%I: app_analytics가 SECURITY DEFINER 함수를 실행할 수 있음', t.nspname, t.proname);
+      return next;
+    end if;
+  end loop;
+end $$;
+
+-- 월별 분할 조각 만들기(감사 기록, 모델 호출 기록).
+create or replace procedure app.ensure_month_partition(parent regclass, month date)
+language plpgsql as $$
+declare
+  p_start date := date_trunc('month', month)::date;
+  p_end   date := (date_trunc('month', month) + interval '1 month')::date;
+  p_name  text;
+  p_schema text;
+  p_table  text;
+begin
+  select n.nspname, c.relname into p_schema, p_table
+  from pg_class c join pg_namespace n on n.oid = c.relnamespace where c.oid = parent;
+  p_name := format('%s_%s', p_table, to_char(p_start, 'YYYYMM'));
+  execute format('create table if not exists %I.%I partition of %s for values from (%L) to (%L)',
+                 p_schema, p_name, parent, p_start, p_end);
+end $$;
+
+reset role;
