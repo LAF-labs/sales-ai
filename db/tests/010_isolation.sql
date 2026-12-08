@@ -283,6 +283,21 @@ begin
 end $$;
 rollback;
 
+-- 수신 경로: 다른 고객사의 유입 경로를 가리킬 수 없다.
+begin;
+set local role t_api;
+set local app.tenant_id = 'a0000000-0000-0000-0000-000000000001';
+set local app.role = 'admin';
+do $$
+begin
+  begin
+    perform platform.register_source_route('meta_leadgen', 'page7:form7', 'b0000000-0000-0000-0000-00000000f001');
+    raise exception '수신 경로가 다른 고객사의 유입 경로를 가리킴';
+  exception when foreign_key_violation then null;
+  end;
+end $$;
+rollback;
+
 -- ---------------------------------------------------------------------------
 -- 3. 복합 외래키: RLS를 우회하는 역할이라도 다른 고객사의 행을 가리킬 수 없다.
 -- ---------------------------------------------------------------------------

@@ -57,6 +57,8 @@ drop policy tenant_insert on core.transcript; create policy tenant_insert on cor
 grant update on core.audit_log to app_rw; create policy tenant_update on core.audit_log for update using (tenant_id = (select app.tenant_id()));
 # API 역할이 고객사 목록 전체를 보게 한다
 drop policy tenant_self on platform.tenant; create policy tenant_self on platform.tenant for select to app_rw using (true);
+# 수신 경로가 다른 고객사의 유입 경로를 가리킬 수 있게 한다
+alter table platform.source_route drop constraint source_route_lead_source_fk;
 MUTATIONS
 
 echo "mutations: $i, not caught: $missed"

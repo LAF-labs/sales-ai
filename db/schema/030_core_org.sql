@@ -112,6 +112,12 @@ create table core.lead_source (
   unique (tenant_id, id)
 );
 
+-- 수신 경로(platform.source_route)가 가리키는 유입 경로는 같은 고객사의 것이어야 한다.
+-- 표가 020에서 먼저 만들어지므로 외래키는 여기서 건다.
+alter table platform.source_route
+  add constraint source_route_lead_source_fk
+  foreign key (tenant_id, lead_source_id) references core.lead_source (tenant_id, id);
+
 create table core.campaign (
   tenant_id             uuid not null references platform.tenant (id),
   id                    uuid not null default app.uuid_v7(),

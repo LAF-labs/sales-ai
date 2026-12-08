@@ -161,7 +161,7 @@ create table platform.source_route (
   source          text not null,             -- meta_leadgen 등
   external_key    text not null,             -- 예: <page_id>:<form_id>
   tenant_id       uuid not null references platform.tenant (id),
-  lead_source_id  uuid not null,
+  lead_source_id  uuid not null,             -- 같은 고객사의 core.lead_source. 복합 외래키는 030에서 건다.
   created_at      timestamptz not null default now(),
   primary key (source, external_key)
 );

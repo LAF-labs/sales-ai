@@ -163,6 +163,8 @@ create table ai.correction (
 create index correction_by_target on ai.correction (tenant_id, target_type, target_id);
 
 -- 정답 라벨. 보정용과 시험용을 처음부터 나눠 둔다.
+-- 한 대상의 한 질문에 대한 라벨은 하나뿐이고, 보정용과 시험용 중 한쪽에만 속한다.
+-- 같은 대상이 양쪽에 다 들어가면 기준값을 맞춘 데이터로 성능을 재게 되므로 고유 제약에 split을 넣지 않는다.
 create table ai.gold_label (
   tenant_id      uuid not null references platform.tenant (id),
   id             uuid not null default app.uuid_v7(),
