@@ -25,6 +25,8 @@ create table platform.tenant (
   locale             text not null default 'ko-KR',
   data_key_ref       text,                                -- 고객사 전용 암호화 키(KMS로 감싼 키)의 참조
   settings           jsonb not null default '{}',
+  transcript_retention_days int not null default 365   -- 이 기간이 지난 전사 본문은 야간 작업이 지운다(요약과 관찰은 남는다)
+                     check (transcript_retention_days between 1 and 3650),
   created_at         timestamptz not null default now(),
   updated_at         timestamptz not null default now(),
   offboarded_at      timestamptz
@@ -123,12 +125,15 @@ create unique index prompt_version_one_active on platform.prompt_version (task_k
 -- 판단 모델(Jev)에 던지는 질문 정의. 지시문은 영어로 쓴다(근거: docs/design/03-ai-layer.md).
 create table platform.question_def (
   id            uuid primary key default app.uuid_v7(),
-  key           text not null,             -- 예: call.outcome, call.dnc_requested
+  key           text not null,             -- 예: call.outcome, call.dnc_requested, concept.objection(틀)
   version       int  not null,
   qtype         text not null check (qtype in ('noul', 'choice', 'score')),
   instructions  text not null,
   criteria      jsonb,
   state_spec    jsonb not null default '{}',   -- 어떤 입력을 state에 넣는지
+  param_kind    text check (param_kind in ('concept', 'playbook_item')),
+                -- 값이 있으면 틀(template) 질문이다. 고객사의 개념 또는 플레이북 항목마다 한 번씩 던지고,
+                -- 지시문의 {label}, {description} 자리에 그 항목의 값을 넣는다. 어느 항목인지는 판단의 param_key에 남는다.
   risk_class    text not null default 'medium' check (risk_class in ('low', 'medium', 'high')),
   default_accept real not null default 0.90 check (default_accept between 0.5 and 1),
   status        text not null default 'draft' check (status in ('draft', 'shadow', 'active', 'retired')),

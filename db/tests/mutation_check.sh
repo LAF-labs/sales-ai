@@ -59,6 +59,10 @@ grant update on core.audit_log to app_rw; create policy tenant_update on core.au
 drop policy tenant_self on platform.tenant; create policy tenant_self on platform.tenant for select to app_rw using (true);
 # 수신 경로가 다른 고객사의 유입 경로를 가리킬 수 있게 한다
 alter table platform.source_route drop constraint source_route_lead_source_fk;
+# 틀 질문의 항목 구분을 고유 색인에서 뺀다
+drop index ai.judgment_one_current; create unique index judgment_one_current on ai.judgment (tenant_id, subject_type, subject_id, question_key) where is_current;
+# 라벨 1차 결과를 영업사원도 보게 한다
+drop policy tenant_select on ai.label_pass; create policy tenant_select on ai.label_pass for select using (tenant_id = (select app.tenant_id()));
 MUTATIONS
 
 echo "mutations: $i, not caught: $missed"

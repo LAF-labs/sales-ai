@@ -198,8 +198,9 @@ create table core.transcript (
   duration_ms        int,
   segment_count      int not null default 0,
   token_estimate     int,
-  body_enc           bytea not null,                -- 구간 배열 [{seq, speaker, start_ms, end_ms, text, confidence}]을
+  body_enc           bytea,                         -- 구간 배열 [{seq, speaker, start_ms, end_ms, text, confidence}]을
                                                     -- 압축한 뒤 고객사 전용 키로 암호화한 것. 근거는 seq로 가리킨다.
+  body_purged_at     timestamptz,                   -- 보존 기간이 지나 본문을 지운 시각. 행과 수치는 남는다.
   quality            jsonb not null default '{}',   -- 평균 신뢰도, 화자 구분 품질 등
   metrics            jsonb not null default '{}',   -- 발화 비율, 가장 긴 연속 발화, 질문 수 등 본문 없이 쓸 수 있는 수치
   redaction_version  text not null,
@@ -210,9 +211,12 @@ create table core.transcript (
   unique (tenant_id, id),
   unique (tenant_id, call_id, version),
   foreign key (tenant_id, call_id) references core.call (tenant_id, id),
-  foreign key (tenant_id, lead_id) references core.lead (tenant_id, id)
+  foreign key (tenant_id, lead_id) references core.lead (tenant_id, id),
+  -- 본문이 있거나, 지운 시각이 있거나 둘 중 하나다.
+  check ((body_enc is not null) <> (body_purged_at is not null))
 );
 create unique index transcript_one_current on core.transcript (tenant_id, call_id) where is_current;
+create index transcript_purge_due on core.transcript (tenant_id, created_at) where body_enc is not null;
 
 -- 재통화. AI는 권장 구간과 안내할 내용을 채우고, 일정은 영업사원이 확정한다.
 create table core.follow_up (

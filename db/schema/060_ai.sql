@@ -67,6 +67,7 @@ create table ai.judgment (
   lead_id           uuid,                    -- 문의에 딸린 판단이면 채운다(열람 범위 판정용)
   question_key      text not null,
   question_version  int  not null,
+  param_key         text not null default '',-- 틀 질문이면 어느 항목에 대한 판단인지(개념 key, 플레이북 항목 key). 아니면 빈 값
   answer            jsonb not null,          -- noul: true/false, choice: 선택지, score: 단계
   probabilities     jsonb,
   confidence        real,
@@ -88,9 +89,35 @@ create table ai.judgment (
   check (confidence is null or confidence between 0 and 1)
 );
 create unique index judgment_one_current
-  on ai.judgment (tenant_id, subject_type, subject_id, question_key) where is_current;
+  on ai.judgment (tenant_id, subject_type, subject_id, question_key, param_key) where is_current;
 create index judgment_by_question on ai.judgment (tenant_id, question_key, created_at desc);
 create index judgment_by_lead     on ai.judgment (tenant_id, lead_id) where lead_id is not null;
+
+-- 라벨 1차 결과: 통화 한 건에 틀 질문(개념별, 플레이북 항목별)을 한꺼번에 던져 받은 확률 전체.
+-- 항목마다 행을 만들면 통화당 수십 행이 되므로 통화당 한 행의 문서로 둔다.
+-- 해당으로 받아들였거나 상위 단계로 넘긴 항목만 ai.judgment에 행을 만든다.
+-- 기준값 보정에는 이 문서의 확률 분포와 정답 라벨을 함께 쓴다.
+create table ai.label_pass (
+  tenant_id         uuid not null references platform.tenant (id),
+  id                uuid not null default app.uuid_v7(),
+  call_id           uuid not null,
+  lead_id           uuid not null,
+  transcript_id     uuid not null,
+  question_key      text not null,
+  question_version  int  not null,
+  model_version     text not null,
+  results           jsonb not null,          -- {"<param_key>": {"p": 0.03}, ...}
+  run_id            uuid,
+  is_current        boolean not null default true,
+  created_at        timestamptz not null default now(),
+  primary key (id),
+  unique (tenant_id, id),
+  foreign key (tenant_id, call_id)       references core.call (tenant_id, id),
+  foreign key (tenant_id, lead_id)       references core.lead (tenant_id, id),
+  foreign key (tenant_id, transcript_id) references core.transcript (tenant_id, id),
+  foreign key (question_key, question_version) references platform.question_def (key, version)
+);
+create unique index label_pass_one_current on ai.label_pass (tenant_id, call_id, question_key) where is_current;
 
 -- 관찰(라벨): 통화에서 어떤 개념이 나타났는지와 그 근거 위치.
 create table ai.observation (
@@ -99,6 +126,7 @@ create table ai.observation (
   call_id       uuid not null,
   lead_id       uuid not null,
   concept_id    uuid not null,
+  transcript_id uuid not null,                 -- 근거 구간 번호가 가리키는 전사 버전
   evidence      jsonb not null default '[]',   -- [{from_seq, to_seq}] 전사 구간. 인용문은 저장하지 않는다.
   confidence    real,
   source        text not null check (source in ('jev', 'llm', 'human')),
@@ -110,6 +138,7 @@ create table ai.observation (
   foreign key (tenant_id, call_id)     references core.call (tenant_id, id),
   foreign key (tenant_id, lead_id)     references core.lead (tenant_id, id),
   foreign key (tenant_id, concept_id)  references kb.concept (tenant_id, id),
+  foreign key (tenant_id, transcript_id) references core.transcript (tenant_id, id),
   foreign key (tenant_id, judgment_id) references ai.judgment (tenant_id, id)
 );
 create unique index observation_one_current on ai.observation (tenant_id, call_id, concept_id) where is_current;
@@ -169,6 +198,7 @@ create table ai.gold_label (
   tenant_id      uuid not null references platform.tenant (id),
   id             uuid not null default app.uuid_v7(),
   question_key   text not null,
+  param_key      text not null default '',     -- 틀 질문이면 어느 항목의 정답인지
   subject_type   text not null,
   subject_id     uuid not null,
   label          jsonb not null,
@@ -178,7 +208,7 @@ create table ai.gold_label (
   created_at     timestamptz not null default now(),
   primary key (id),
   unique (tenant_id, id),
-  unique (tenant_id, question_key, subject_type, subject_id),
+  unique (tenant_id, question_key, param_key, subject_type, subject_id),
   foreign key (tenant_id, labeled_by) references core.membership (tenant_id, id)
 );
 
@@ -189,6 +219,7 @@ create table ai.calibration (
   question_key      text not null,
   question_version  int  not null,
   model_version     text not null,
+  param_key         text not null default '',  -- 빈 값이면 틀 질문 전체에 대한 기준값. 항목별 라벨이 충분하면 항목별로 둔다.
   accept_threshold  real not null check (accept_threshold between 0.5 and 1),
   sample_n          int  not null,
   accuracy_accepted real,          -- 기준 이상으로 받은 것의 정확도
@@ -201,7 +232,7 @@ create table ai.calibration (
   foreign key (question_key, question_version) references platform.question_def (key, version)
 );
 create unique index calibration_one_active
-  on ai.calibration (tenant_id, question_key, question_version, model_version) where active;
+  on ai.calibration (tenant_id, question_key, question_version, model_version, param_key) where active;
 
 -- 관리자 AI 채팅.
 create table ai.chat_session (
@@ -251,6 +282,11 @@ call app.rls('ai.call_analysis',
 call app.rls('ai.judgment',
   '(select app.sees_all_content()) or ({t}.lead_id is not null and exists (select 1 from core.lead l where l.tenant_id = {t}.tenant_id and l.id = {t}.lead_id))',
   '(select app.is_system()) or ({t}.decided_by = ''human'' and {t}.lead_id is not null and exists (select 1 from core.lead l where l.tenant_id = {t}.tenant_id and l.id = {t}.lead_id))');
+
+-- 라벨 1차 결과: 워커가 쓰고 리더 이상이 본다.
+call app.rls('ai.label_pass',
+  '(select app.can_curate())',
+  '(select app.is_system())');
 
 call app.rls('ai.observation',
   '(select app.sees_all_content()) or exists (select 1 from core.lead l where l.tenant_id = {t}.tenant_id and l.id = {t}.lead_id)',

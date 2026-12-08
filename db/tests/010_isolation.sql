@@ -138,10 +138,16 @@ insert into ai.judgment (tenant_id, subject_type, subject_id, lead_id, question_
   ('a0000000-0000-0000-0000-000000000001', 'call', 'a0000000-0000-0000-0000-000000000202', 'a0000000-0000-0000-0000-000000000102', 'call.outcome', 1, '"declined"', 'jev'),
   ('b0000000-0000-0000-0000-000000000001', 'call', 'b0000000-0000-0000-0000-000000000201', 'b0000000-0000-0000-0000-000000000101', 'call.outcome', 1, '"positive"', 'jev');
 
-insert into ai.observation (tenant_id, call_id, lead_id, concept_id, source) values
-  ('a0000000-0000-0000-0000-000000000001', 'a0000000-0000-0000-0000-000000000201', 'a0000000-0000-0000-0000-000000000101', 'a0000000-0000-0000-0000-0000000000c1', 'jev'),
-  ('a0000000-0000-0000-0000-000000000001', 'a0000000-0000-0000-0000-000000000202', 'a0000000-0000-0000-0000-000000000102', 'a0000000-0000-0000-0000-0000000000c1', 'jev'),
-  ('b0000000-0000-0000-0000-000000000001', 'b0000000-0000-0000-0000-000000000201', 'b0000000-0000-0000-0000-000000000101', 'b0000000-0000-0000-0000-0000000000c1', 'jev');
+insert into ai.observation (tenant_id, call_id, lead_id, concept_id, transcript_id, source) values
+  ('a0000000-0000-0000-0000-000000000001', 'a0000000-0000-0000-0000-000000000201', 'a0000000-0000-0000-0000-000000000101', 'a0000000-0000-0000-0000-0000000000c1', 'a0000000-0000-0000-0000-000000000301', 'jev'),
+  ('a0000000-0000-0000-0000-000000000001', 'a0000000-0000-0000-0000-000000000202', 'a0000000-0000-0000-0000-000000000102', 'a0000000-0000-0000-0000-0000000000c1', 'a0000000-0000-0000-0000-000000000302', 'jev'),
+  ('b0000000-0000-0000-0000-000000000001', 'b0000000-0000-0000-0000-000000000201', 'b0000000-0000-0000-0000-000000000101', 'b0000000-0000-0000-0000-0000000000c1', 'b0000000-0000-0000-0000-000000000301', 'jev');
+
+insert into platform.question_def (key, version, qtype, instructions, param_kind, status) values
+  ('concept.objection', 1, 'noul', 'Did the customer express this concern: {description}?', 'concept', 'active');
+insert into ai.label_pass (tenant_id, call_id, lead_id, transcript_id, question_key, question_version, model_version, results) values
+  ('a0000000-0000-0000-0000-000000000001', 'a0000000-0000-0000-0000-000000000201', 'a0000000-0000-0000-0000-000000000101', 'a0000000-0000-0000-0000-000000000301', 'concept.objection', 1, 'jev-test', '{"price_too_high": {"p": 0.97}, "no_time": {"p": 0.02}}'),
+  ('b0000000-0000-0000-0000-000000000001', 'b0000000-0000-0000-0000-000000000201', 'b0000000-0000-0000-0000-000000000101', 'b0000000-0000-0000-0000-000000000301', 'concept.objection', 1, 'jev-test', '{"price_too_high": {"p": 0.10}}');
 
 insert into ai.brief (tenant_id, lead_id, round_no, kind, status) values
   ('a0000000-0000-0000-0000-000000000001', 'a0000000-0000-0000-0000-000000000101', 1, 'full', 'ready'),
@@ -312,10 +318,11 @@ begin
   exception when foreign_key_violation then null;
   end;
   begin
-    insert into ai.observation (tenant_id, call_id, lead_id, concept_id, source)
+    insert into ai.observation (tenant_id, call_id, lead_id, concept_id, transcript_id, source)
     values ('a0000000-0000-0000-0000-000000000001',
             'a0000000-0000-0000-0000-000000000201', 'a0000000-0000-0000-0000-000000000101',
             'b0000000-0000-0000-0000-0000000000c1',     -- B사의 개념
+            'a0000000-0000-0000-0000-000000000301',
             'llm');
     raise exception '다른 고객사의 개념을 가리키는 관찰을 넣을 수 있음';
   exception when foreign_key_violation then null;
@@ -343,7 +350,7 @@ begin
   end loop;
 
   foreach t in array array['kb.proposal', 'kb.experiment', 'ai.run', 'ai.gold_label', 'ai.calibration',
-                           'ai.chat_session', 'core.audit_log', 'core.outbox_event']
+                           'ai.label_pass', 'ai.chat_session', 'core.audit_log', 'core.outbox_event']
   loop
     execute format('select count(*) from %s', t) into n;
     if n <> 0 then raise exception '영업사원이 % 를 볼 수 있음: %', t, n; end if;
@@ -508,6 +515,37 @@ begin
   begin
     update kb.playbook_version set status = 'active' where id = 'b0000000-0000-0000-0000-0000000000e2';
     raise exception '승인자 없이 플레이북 버전이 활성화됨';
+  exception when check_violation then null;
+  end;
+end $$;
+
+-- 틀 질문은 한 통화에 항목마다 판단을 하나씩 가진다. 같은 항목의 현재 판단은 하나뿐이다.
+begin;
+insert into ai.judgment (tenant_id, subject_type, subject_id, lead_id, question_key, question_version, param_key, answer, decided_by) values
+  ('a0000000-0000-0000-0000-000000000001', 'call', 'a0000000-0000-0000-0000-000000000201', 'a0000000-0000-0000-0000-000000000101', 'concept.objection', 1, 'price_too_high', 'true', 'jev'),
+  ('a0000000-0000-0000-0000-000000000001', 'call', 'a0000000-0000-0000-0000-000000000201', 'a0000000-0000-0000-0000-000000000101', 'concept.objection', 1, 'no_time', 'false', 'llm');
+do $$
+begin
+  begin
+    insert into ai.judgment (tenant_id, subject_type, subject_id, lead_id, question_key, question_version, param_key, answer, decided_by) values
+      ('a0000000-0000-0000-0000-000000000001', 'call', 'a0000000-0000-0000-0000-000000000201', 'a0000000-0000-0000-0000-000000000101', 'concept.objection', 1, 'price_too_high', 'false', 'llm');
+    raise exception '같은 항목에 현재 판단이 둘 생김';
+  exception when unique_violation then null;
+  end;
+end $$;
+rollback;
+
+-- 전사 본문은 있거나, 지운 시각이 있거나 둘 중 하나다.
+do $$
+begin
+  begin
+    update core.transcript set body_enc = null where id = 'a0000000-0000-0000-0000-000000000301';
+    raise exception '지운 기록 없이 전사 본문이 비워짐';
+  exception when check_violation then null;
+  end;
+  begin
+    update core.transcript set body_purged_at = now() where id = 'a0000000-0000-0000-0000-000000000301';
+    raise exception '본문이 남아 있는데 지웠다고 기록됨';
   exception when check_violation then null;
   end;
 end $$;
