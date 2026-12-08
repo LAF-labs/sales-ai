@@ -9,3 +9,4 @@
 | [0003](0003-no-audio-retention.md) | 음성은 보관하지 않고 가린 전사본만 보관한다 | 채택 |
 | [0004](0004-ai-recommends-humans-confirm.md) | AI는 권장하고 사람이 확정한다 | 채택 |
 | [0005](0005-stack.md) | 기술 선택 | 제안 |
+| [0006](0006-industry-aggregate-priors.md) | 업종 집계 초기값: 고객사 사이에는 집계 숫자만 건넌다 | 채택 |
