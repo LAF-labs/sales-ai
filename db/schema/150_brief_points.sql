@@ -5,52 +5,82 @@
 set role app_owner;
 
 -- ---------------------------------------------------------------------------
--- 짚을 포인트: 다음 통화에서 짚을 것 1~3개. 연결 통화 하나를 읽고 다음 차수를 위해 만든다.
---   points  [{title, why, opener, concept_key, evidence}]
---           title 40자, why 120자, opener 80자에서 자른다. evidence는 전사본에 있는 구간이어야 하고 없으면 버린다.
---           concept_key는 쓰는(active) 개념이어야 한다. 아니면 null로 두고 포인트는 남긴다(쉬는 개념은 코드가 무시한다).
---           셋을 넘으면 앞의 셋만 남긴다.
+-- 짚을 포인트: 다음 통화에서 짚을 것. 연결 통화 하나를 읽고 다음 차수를 위해 만든다.
+--   obstacle  {text, evidence}  핵심 걸림돌 한 줄(80자에서 자른다)
+--   points    [{title, why, opener, track, evidence}]  0~3개. 근거가 부족하면 모델이 빈 목록을 낸다
+--             title 40자, why 120자, opener 80자에서 자른다. 셋을 넘으면 앞의 셋만 남긴다.
+--             track은 연결한 승인 화법 {key, title}: 넣을 때 track_key로 받아 playbook_version_id의 항목에 있으면
+--             그 제목을 붙이고, 없으면 null로 두고 포인트는 남긴다(버전은 고치지 않으므로 제목이 바뀌지 않는다).
+--   avoid     {text, evidence}  피할 것 한 줄(80자)
+-- 근거(evidence)는 전사본에 있는 구간이어야 하고, 없으면 그 줄을 버리고 drop_counts에 센다.
 -- 포인트는 시점, 순위, 배정을 바꾸지 못한다. 이 테이블을 읽는 곳은 브리프뿐이다.
 create table ai.next_point (
-  tenant_id          uuid not null references platform.tenant (id),
-  id                 uuid not null default app.uuid_v7(),
-  lead_id            uuid not null,
-  call_id            uuid not null,                 -- 읽은 통화
-  transcript_id      uuid not null,                 -- 근거 번호가 가리키는 전사 버전
-  for_round          int  not null check (for_round >= 2),
-  mode               text not null default 'active' check (mode in ('active', 'shadow')),
-  lane               text not null check (lane in ('realtime', 'batch')),
-  stage_run_id       uuid not null,
-  prompt_version_id  uuid not null references platform.prompt_version (id),
-  model_version      text not null,                 -- 응답이 알려 준 모델
-  points             jsonb not null check (jsonb_typeof(points) = 'array'),
-  drop_counts        jsonb not null default '{}',
-  is_current         boolean not null default true,
-  created_at         timestamptz not null default now(),
+  tenant_id            uuid not null references platform.tenant (id),
+  id                   uuid not null default app.uuid_v7(),
+  lead_id              uuid not null,
+  call_id              uuid not null,                 -- 읽은 통화
+  transcript_id        uuid not null,                 -- 근거 번호가 가리키는 전사 버전
+  for_round            int  not null check (for_round >= 2),
+  mode                 text not null default 'active' check (mode in ('active', 'shadow')),
+  lane                 text not null check (lane in ('realtime', 'batch')),
+  stage_run_id         uuid not null,
+  prompt_version_id    uuid not null references platform.prompt_version (id),
+  model_version        text not null,                 -- 응답이 알려 준 모델
+  playbook_version_id  uuid,                          -- 입력에 넣은 승인 화법의 플레이북 버전
+  obstacle             jsonb check (obstacle is null or jsonb_typeof(obstacle) = 'object'),
+  points               jsonb not null check (jsonb_typeof(points) = 'array'),
+  avoid                jsonb check (avoid is null or jsonb_typeof(avoid) = 'object'),
+  drop_counts          jsonb not null default '{}',
+  is_current           boolean not null default true,
+  created_at           timestamptz not null default now(),
   primary key (id),
   unique (tenant_id, id),
-  foreign key (tenant_id, lead_id)       references core.lead (tenant_id, id),
-  foreign key (tenant_id, call_id)       references core.call (tenant_id, id),
-  foreign key (tenant_id, transcript_id) references core.transcript (tenant_id, id),
-  foreign key (tenant_id, stage_run_id)  references ai.stage_run (tenant_id, id)
+  foreign key (tenant_id, lead_id)             references core.lead (tenant_id, id),
+  foreign key (tenant_id, call_id)             references core.call (tenant_id, id),
+  foreign key (tenant_id, transcript_id)       references core.transcript (tenant_id, id),
+  foreign key (tenant_id, stage_run_id)        references ai.stage_run (tenant_id, id),
+  foreign key (tenant_id, playbook_version_id) references kb.playbook_version (tenant_id, id)
 );
 create unique index next_point_one_current on ai.next_point (tenant_id, lead_id, for_round) where is_current and mode = 'active';
 create index next_point_by_call on ai.next_point (tenant_id, call_id);
+
+-- 한 줄짜리 판단(걸림돌, 피할 것)을 다듬는다. 글이 비었거나 근거가 없으면 null.
+create or replace function ai.next_point_note(p_note jsonb, p_segments int) returns jsonb
+language plpgsql immutable as $$
+declare
+  v_ev jsonb;
+begin
+  if p_note is null or jsonb_typeof(p_note) <> 'object' or coalesce(btrim(p_note ->> 'text'), '') = '' then
+    return null;
+  end if;
+  v_ev := ai.normalize_evidence(p_note -> 'evidence', p_segments);
+  if v_ev is null then
+    return null;
+  end if;
+  return jsonb_build_object('text', left(btrim(p_note ->> 'text'), 80), 'evidence', v_ev);
+end $$;
 
 create or replace function ai.next_point_normalize() returns trigger
 language plpgsql as $$
 declare
   v_segments int;
+  v_sections jsonb := '[]';
   v_item     jsonb;
   v_ev       jsonb;
-  v_concept  text;
+  v_track    jsonb;
+  v_key      text;
   v_out      jsonb := '[]';
   v_noev     int := 0;
   v_unknown  int := 0;
   v_over     int := 0;
+  v_note     jsonb;
 begin
   select t.segment_count into v_segments
   from core.transcript t where t.tenant_id = new.tenant_id and t.id = new.transcript_id;
+  if new.playbook_version_id is not null then
+    select coalesce(v.sections, '[]') into v_sections
+    from kb.playbook_version v where v.tenant_id = new.tenant_id and v.id = new.playbook_version_id;
+  end if;
 
   for v_item in select e from jsonb_array_elements(new.points) e loop
     v_ev := ai.normalize_evidence(v_item -> 'evidence', v_segments);
@@ -62,25 +92,41 @@ begin
       v_over := v_over + 1;
       continue;
     end if;
-    v_concept := v_item ->> 'concept_key';
-    if v_concept is not null and not exists (
-         select 1 from kb.concept c where c.tenant_id = new.tenant_id and c.key = v_concept and c.status = 'active') then
-      v_unknown := v_unknown + 1;
-      v_concept := null;
+    -- 이미 다듬은 행(update)은 track을 그대로 두고, 새로 넣는 행은 track_key를 항목으로 바꾼다.
+    v_track := case when jsonb_typeof(v_item -> 'track') = 'object' then v_item -> 'track' end;
+    v_key := v_item ->> 'track_key';
+    if v_track is not null then
+      v_key := v_track ->> 'key';
+    end if;
+    v_track := null;
+    if v_key is not null then
+      select jsonb_build_object('key', s ->> 'key', 'title', s ->> 'title') into v_track
+      from jsonb_array_elements(v_sections) s where s ->> 'key' = v_key and s ? 'title' limit 1;
+      if v_track is null then
+        v_unknown := v_unknown + 1;
+      end if;
     end if;
     v_out := v_out || jsonb_build_array(jsonb_build_object(
-      'title',       left(btrim(v_item ->> 'title'), 40),
-      'why',         left(btrim(coalesce(v_item ->> 'why', '')), 120),
-      'opener',      left(btrim(v_item ->> 'opener'), 80),
-      'concept_key', v_concept,
-      'evidence',    v_ev));
+      'title',    left(btrim(v_item ->> 'title'), 40),
+      'why',      left(btrim(coalesce(v_item ->> 'why', '')), 120),
+      'opener',   left(btrim(v_item ->> 'opener'), 80),
+      'track',    v_track,
+      'evidence', v_ev));
   end loop;
   new.points := v_out;
+
+  v_note := ai.next_point_note(new.obstacle, v_segments);
+  if new.obstacle is not null and v_note is null then v_noev := v_noev + 1; end if;
+  new.obstacle := v_note;
+  v_note := ai.next_point_note(new.avoid, v_segments);
+  if new.avoid is not null and v_note is null then v_noev := v_noev + 1; end if;
+  new.avoid := v_note;
+
   new.drop_counts := jsonb_strip_nulls(jsonb_build_object(
-    'no_evidence', nullif(v_noev, 0), 'unknown_concept', nullif(v_unknown, 0), 'over_limit', nullif(v_over, 0)));
+    'no_evidence', nullif(v_noev, 0), 'unknown_track', nullif(v_unknown, 0), 'over_limit', nullif(v_over, 0)));
   return new;
 end $$;
-create trigger next_point_normalize before insert or update of points on ai.next_point
+create trigger next_point_normalize before insert or update of points, obstacle, avoid, playbook_version_id on ai.next_point
   for each row execute function ai.next_point_normalize();
 
 -- ---------------------------------------------------------------------------
@@ -196,7 +242,7 @@ create table ai.brief_feedback (
   brief_id       uuid not null,
   lead_id        uuid not null,
   membership_id  uuid not null,
-  target         text not null check (target ~ '^(cell:[a-z_]{1,30}|point:[1-3]|coaching:(missed|strength))$'),
+  target         text not null check (target ~ '^(cell:[a-z_]{1,30}|point:[1-3]|focus:(obstacle|avoid)|coaching:(missed|strength))$'),
   helpful        boolean not null,
   created_at     timestamptz not null default now(),
   primary key (id),

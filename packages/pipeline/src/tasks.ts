@@ -15,6 +15,7 @@ import {
   type RouteParams,
 } from '@sales-ai/ai';
 import type { Tx } from '@sales-ai/db';
+import { canonicalJson } from '@sales-ai/domain';
 import { hex, inputHash } from './hash.ts';
 import type { RunRecord } from './stage.ts';
 
@@ -31,6 +32,7 @@ export interface ResolvedRoute {
 export interface ResolvedTask {
   readonly taskKey: string;
   readonly routes: readonly ResolvedRoute[]; // 주 차선이 먼저. 경로가 없으면 빈 배열
+  readonly mismatched: ReadonlyArray<{ readonly lane: PromptRoute['lane']; readonly isPrimary: boolean }>; // 출력 스키마가 코드와 달라 뺀 경로
   readonly pack: string; // 업종 팩의 프롬프트 겹(자리 표시)
   readonly tenant: string; // 그날의 고객사 블록
   // 입력 해시에 넣을 재료(본문 대신 id와 해시)
@@ -62,6 +64,18 @@ function routeParams(p: Record<string, unknown>): RouteParams {
   };
 }
 
+// 저장된 출력 스키마가 코드의 계약에서 만든 스키마와 같은가. 없으면(옛 버전) 계약 스키마를 쓰므로 같다고 본다.
+// 다르면 그 버전의 지시문은 옛 계약을 설명하므로 부르지 않는다: 부르면 계약 검사에서 매번 떨어지고 원가만 낸다.
+// 계약을 바꾼 배포는 새 프롬프트 버전 등록(prompts 레지스트리)과 관문을 거쳐야 그 과제가 다시 돈다.
+export function schemaMatches(stored: Record<string, unknown> | null, expected: Record<string, unknown>): boolean {
+  return stored === null || canonicalJson(stored) === canonicalJson(expected);
+}
+
+// 주 차선이 비었을 때의 단계 메모: 경로가 아예 없는지, 스키마가 맞지 않아 뺐는지.
+export function routeGap(task: ResolvedTask): 'no_route' | 'schema_mismatch' {
+  return task.mismatched.some((m) => m.isPrimary) ? 'schema_mismatch' : 'no_route';
+}
+
 // 그날(고객사 시간대)의 경로, 단가, 팩, 블록을 한 거래에서 읽는다. 블록이 없으면 만든다(그날 고정, 시스템 컨텍스트).
 // 프롬프트 버전에 출력 스키마가 없으면 계약에서 만든 스키마(contracts.toApiSchema)를 쓴다.
 export async function resolveTask(
@@ -73,7 +87,12 @@ export async function resolveTask(
 ): Promise<ResolvedTask> {
   const rows = (await tx.query<RouteRow & Record<string, unknown>>('select * from app.resolve_prompt($1, $2)', [taskKey, subjectId])).rows;
   const routes: ResolvedRoute[] = [];
+  const mismatched: Array<{ lane: PromptRoute['lane']; isPrimary: boolean }> = [];
   for (const r of rows) {
+    if (!schemaMatches(r.output_schema, defaultSchema)) {
+      mismatched.push({ lane: r.lane, isPrimary: r.is_primary });
+      continue;
+    }
     const price = await loadPrice(tx, r.provider, r.model, asOf);
     routes.push({
       route: {
@@ -103,6 +122,7 @@ export async function resolveTask(
   return {
     taskKey,
     routes,
+    mismatched,
     pack: pack.rows[0]?.layer ?? '',
     tenant: block.rows[0]?.content ?? '',
     fingerprint: {
@@ -226,8 +246,9 @@ export async function callTask<T>(
   contract: Contract<T>,
   opts: { readonly shadows?: boolean } = {},
 ): Promise<TaskOutcome<T>> {
+  // 주 차선이 없으면 그림자도 부르지 않는다(비교할 상대가 없는 원가).
+  if (!task.routes.some((r) => r.route.isPrimary)) return { primary: null, shadows: [], runs: [] };
   const routes = opts.shadows === false ? task.routes.filter((r) => r.route.isPrimary) : task.routes;
-  if (routes.length === 0) return { primary: null, shadows: [], runs: [] };
   const done = await Promise.all(
     routes.map(async (rr) => {
       const req = requestFor(task, rr, data, tail);

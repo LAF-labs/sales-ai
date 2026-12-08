@@ -2,6 +2,7 @@
 // 입력 해시가 같으면 같은 브리프다(다시 열어도 같다). 카드의 "오래됨"은 now로 판정하므로 날이 지나면 새 판이 된다.
 // 통화 파이프라인 끝과 배치 포인트를 받은 뒤 시스템 컨텍스트에서 부른다(놓친 것 코칭은 판단 문서를 읽어야 한다).
 import { renderBrief, TEMPLATE_VERSION, type BriefInput, type CardFact } from '@sales-ai/domain';
+import type { BriefNote, BriefPoint } from '@sales-ai/contracts';
 import type { Tx } from '@sales-ai/db';
 import { inputHash } from './hash.ts';
 import { loadTracks } from './tracks.ts';
@@ -102,8 +103,8 @@ export async function collectBriefInput(tx: Tx, leadId: string, roundNo: number,
   ).rows[0];
 
   const points = (
-    await tx.query<{ id: string; points: NonNullable<BriefInput['points']>['items'] }>(
-      `select id, points from ai.next_point where lead_id = $1 and for_round = $2 and is_current and mode = 'active'`,
+    await tx.query<{ id: string; obstacle: BriefNote | null; points: BriefPoint[]; avoid: BriefNote | null }>(
+      `select id, obstacle, points, avoid from ai.next_point where lead_id = $1 and for_round = $2 and is_current and mode = 'active'`,
       [leadId, roundNo],
     )
   ).rows[0];
@@ -125,7 +126,7 @@ export async function collectBriefInput(tx: Tx, leadId: string, roundNo: number,
     obstacleStats,
     tracks: tracks.map((t) => ({ playbookVersionId: t.playbookVersionId, obstacleKey: t.obstacleKey, label: t.label, statId: t.statId, rate: t.rate, n: t.n })),
     missed: missedRow ? { judgePassId: missedRow.id, label: missedRow.title } : null,
-    points: points ? { id: points.id, items: points.points } : null,
+    points: points ? { id: points.id, obstacle: points.obstacle, items: points.points, avoid: points.avoid } : null,
     controlArm: plan?.control === true,
   };
   return { input, planDecisionId: plan?.id ?? null };
@@ -145,7 +146,7 @@ export async function buildBrief(tx: Tx, leadId: string, roundNo: number, now: D
     return { id, created: false };
   }
   const content = renderBrief(input);
-  const showPoints = content.points.length > 0;
+  const showPoints = content.focus !== null;
   await tx.query('update ai.brief set is_current = false where lead_id = $1 and round_no = $2 and is_current', [leadId, roundNo]);
   const r = await tx.query<{ id: string }>(
     `insert into ai.brief (tenant_id, lead_id, round_no, kind, template_version, content, input_hash, plan_decision_id, points_id, control_arm)

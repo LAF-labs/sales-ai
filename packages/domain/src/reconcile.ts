@@ -11,6 +11,7 @@ import type {
 } from '@sales-ai/contracts';
 import { evToRanges, segmentsIn } from './lines.ts';
 import { extractNumbers, numberAppearsIn } from './korean-number.ts';
+import { resolveFactDate } from './plan.ts';
 
 export const RECONCILE_VERSION = 1;
 
@@ -25,6 +26,7 @@ export interface AnalysisInput {
   readonly comprehend: ComprehendOutput;
   readonly conceptKeys: ReadonlySet<string>; // 쓰는(active, dormant) 개념
   readonly facts: readonly FactDef[];
+  readonly callDate: string; // 통화 날짜(고객사 시간대, YYYY-MM-DD). 날짜 사실의 연도를 정한다
 }
 
 export type AnalysisDrops = Readonly<Record<'no_evidence' | 'number_mismatch' | 'unknown_concept' | 'unknown_fact', number>>;
@@ -136,14 +138,17 @@ export function buildAnalysis(input: AnalysisInput): { analysis: AnalysisOut; dr
         continue;
       }
     }
-    if (def.dtype === 'date' && typeof f.value === 'string') {
-      const day = Number(f.value.slice(8, 10));
-      if (!extractNumbers(textOf(evidence)).includes(day)) {
+    let value: unknown = f.value;
+    if (def.dtype === 'date') {
+      // 모델은 월·일만 낸다. 연도는 통화 날짜로 정하고, 그 날(일)이 근거 발화에 숫자로 있어야 한다.
+      const iso = typeof f.value === 'string' ? resolveFactDate(f.value, input.callDate) : null;
+      if (iso === null || !extractNumbers(textOf(evidence)).includes(Number(iso.slice(8, 10)))) {
         dropped.number_mismatch++;
         continue;
       }
+      value = iso;
     }
-    facts.push({ key: f.key, value: f.value, evidence });
+    facts.push({ key: f.key, value, evidence });
   }
   const commitments: AnalysisOut['commitments'] = [];
   for (const m of c.commitments) {

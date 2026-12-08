@@ -36,6 +36,11 @@ insert into core.transcript (tenant_id, id, call_id, lead_id, stt_provider, stt_
 insert into kb.concept (tenant_id, ctype, key, label, status) values
   ('f3000000-0000-0000-0000-000000000001', 'objection', 'price_high', '가격 부담', 'active'),
   ('f3000000-0000-0000-0000-000000000001', 'need', 'fast_install', '빠른 설치', 'dormant');
+insert into kb.playbook (tenant_id, id, name) values
+  ('f3000000-0000-0000-0000-000000000001', 'f3000000-0000-0000-0007-000000000001', '시험 플레이북');
+insert into kb.playbook_version (tenant_id, id, playbook_id, version, sections) values
+  ('f3000000-0000-0000-0000-000000000001', 'f3000000-0000-0000-0008-000000000001', 'f3000000-0000-0000-0007-000000000001', 1,
+   '[{"key": "price_reply", "title": "가격 응대", "body": "", "concept_ids": []}, {"key": "next_step", "title": "다음 단계", "body": ""}]');
 insert into platform.prompt_version (id, task_key, version, provider, model, system_prompt, content_hash) values
   ('f3000000-0000-0000-0009-000000000001', 'call.points', 100, 'fake', 'fake-model-1', '자리 표시', 'bp');
 insert into ai.stage_run (tenant_id, id, call_id, stage, stage_version, input_hash, status) values
@@ -51,32 +56,41 @@ set role t_api;
 begin;
 select pg_temp.enter('f3000000-0000-0000-0000-000000000001', null, 'system');
 insert into ai.next_point (tenant_id, id, lead_id, call_id, transcript_id, for_round, lane, stage_run_id, prompt_version_id,
-                           model_version, points) values
+                           model_version, playbook_version_id, obstacle, points, avoid) values
   ('f3000000-0000-0000-0000-000000000001', 'f3000000-0000-0000-0006-000000000001', 'f3000000-0000-0000-0002-000000000001',
    'f3000000-0000-0000-0003-000000000001', 'f3000000-0000-0000-0004-000000000001', 2, 'batch',
    'f3000000-0000-0000-0005-000000000001', 'f3000000-0000-0000-0009-000000000001', 'fake-model-1',
+   'f3000000-0000-0000-0008-000000000001',
+   '{"text": "  배우자 동의가 남은 것이 핵심 걸림돌이다. 이 줄은 여든 자를 넘기도록 일부러 아주 길게 늘여 쓴 줄이라서 저장할 때 잘려야 한다. 정말로 길다.", "evidence": [{"from_seq": 12, "to_seq": 12}]}',
    '[{"title": "배우자와 상의한 결과부터 묻기 — 이 제목은 마흔 자를 훌쩍 넘어가도록 일부러 길게 쓴 제목이다", "why": "지난 통화에서 배우자와 상의하겠다고 함",
-      "opener": "지난번에 말씀하신 상의는 어떻게 되셨어요?", "concept_key": "price_high", "evidence": [{"from_seq": 12, "to_seq": 13}]},
+      "opener": "지난번에 말씀하신 상의는 어떻게 되셨어요?", "track_key": "price_reply", "evidence": [{"from_seq": 12, "to_seq": 13}]},
      {"title": "근거 없는 포인트", "why": "", "opener": "안녕하세요", "evidence": [{"from_seq": 99, "to_seq": 99}]},
-     {"title": "쉬는 개념", "why": "", "opener": "설치 일정은요?", "concept_key": "fast_install", "evidence": [{"from_seq": 20, "to_seq": 20}]},
-     {"title": "셋째", "why": "", "opener": "할부도 됩니다", "concept_key": "no_such_key", "evidence": [{"from_seq": 21, "to_seq": 22}]},
-     {"title": "넷째(넘침)", "why": "", "opener": "또", "evidence": [{"from_seq": 30, "to_seq": 30}]}]');
+     {"title": "화법 없음", "why": "", "opener": "설치 일정은요?", "track_key": null, "evidence": [{"from_seq": 20, "to_seq": 20}]},
+     {"title": "셋째", "why": "", "opener": "할부도 됩니다", "track_key": "no_such_item", "evidence": [{"from_seq": 21, "to_seq": 22}]},
+     {"title": "넷째(넘침)", "why": "", "opener": "또", "evidence": [{"from_seq": 30, "to_seq": 30}]}]',
+   '{"text": "할인 이야기를 먼저 꺼내지 않는다", "evidence": [{"from_seq": 77, "to_seq": 77}]}');
 do $$
 declare
-  p jsonb := (select points from ai.next_point where id = 'f3000000-0000-0000-0006-000000000001');
-  d jsonb := (select drop_counts from ai.next_point where id = 'f3000000-0000-0000-0006-000000000001');
+  r ai.next_point := (select x from ai.next_point x where id = 'f3000000-0000-0000-0006-000000000001');
+  p jsonb := r.points;
 begin
   if jsonb_array_length(p) <> 3 then
     raise exception '포인트가 셋이 아님: %', p;
   end if;
-  if char_length(p -> 0 ->> 'title') <> 40 or p -> 0 ->> 'concept_key' <> 'price_high' then
-    raise exception '제목 자르기나 개념 연결이 틀림: %', p -> 0;
+  if char_length(p -> 0 ->> 'title') <> 40 or p -> 0 -> 'track' <> '{"key": "price_reply", "title": "가격 응대"}' then
+    raise exception '제목 자르기나 화법 연결이 틀림: %', p -> 0;
   end if;
-  if p -> 1 ->> 'concept_key' is not null or p -> 2 ->> 'concept_key' is not null then
-    raise exception '쉬는 개념이나 없는 개념이 남음: %', p;
+  if jsonb_typeof(p -> 1 -> 'track') <> 'null' or jsonb_typeof(p -> 2 -> 'track') <> 'null' then
+    raise exception '없는 화법이 남음: %', p;
   end if;
-  if d <> '{"no_evidence": 1, "unknown_concept": 2, "over_limit": 1}' then
-    raise exception '버린 수가 틀림: %', d;
+  if char_length(r.obstacle ->> 'text') <> 80 or left(r.obstacle ->> 'text', 2) <> '배우' then
+    raise exception '걸림돌 줄 다듬기가 틀림: %', r.obstacle;
+  end if;
+  if r.avoid is not null then
+    raise exception '근거 없는 피할 것이 남음: %', r.avoid;
+  end if;
+  if r.drop_counts <> '{"no_evidence": 2, "unknown_track": 1, "over_limit": 1}' then
+    raise exception '버린 수가 틀림: %', r.drop_counts;
   end if;
 end $$;
 -- 그림자 포인트(새 버전 비교용)

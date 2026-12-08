@@ -48,6 +48,78 @@ language sql stable as $$
 $$;
 
 -- ---------------------------------------------------------------------------
+-- 등록한 정의는 고치지 않는다. 바꾸려면 새 버전을 만든다(prompts/ 파일을 고치고 등록기가 새 버전으로 넣는다).
+-- 단계 기록의 입력 해시가 버전 id와 내용 해시를 담으므로, 같은 id의 내용이 바뀌면 지난 결과가 새 내용의 결과처럼 읽힌다.
+-- 상태(status)만 바꿀 수 있다. 내용 해시는 DB가 계산한다(넣는 쪽이 준 값은 덮어쓴다).
+create or replace function platform.prompt_version_guard() returns trigger
+language plpgsql as $$
+begin
+  new.content_hash := encode(sha256(convert_to(
+    jsonb_build_array(new.task_key, new.provider, new.model, new.params, new.system_prompt, new.output_schema)::text, 'UTF8')), 'hex');
+  if tg_op = 'UPDATE' and (new.id, new.task_key, new.version, new.content_hash)
+                          is distinct from (old.id, old.task_key, old.version, old.content_hash) then
+    raise exception 'prompt version %/% is immutable; register a new version', old.task_key, old.version
+      using errcode = 'check_violation';
+  end if;
+  return new;
+end $$;
+create trigger prompt_version_guard before insert or update on platform.prompt_version
+  for each row execute function platform.prompt_version_guard();
+
+create or replace function platform.question_def_guard() returns trigger
+language plpgsql as $$
+begin
+  if (new.id, new.key, new.version, new.qtype, new.instructions, new.criteria, new.state_spec, new.param_kind,
+      new.risk_class, new.default_accept)
+     is distinct from
+     (old.id, old.key, old.version, old.qtype, old.instructions, old.criteria, old.state_spec, old.param_kind,
+      old.risk_class, old.default_accept) then
+    raise exception 'question %/% is immutable; register a new version', old.key, old.version using errcode = 'check_violation';
+  end if;
+  return new;
+end $$;
+create trigger question_def_guard before update on platform.question_def
+  for each row execute function platform.question_def_guard();
+
+-- 판단 묶음: 모델은 바꾸지 않는다(바꾸려면 새 버전). 구성원은 초안일 때만 넣고 빼며, 고치지는 않는다.
+create or replace function platform.question_set_guard() returns trigger
+language plpgsql as $$
+begin
+  if (new.id, new.key, new.version, new.model) is distinct from (old.id, old.key, old.version, old.model) then
+    raise exception 'question set %/% is immutable; register a new version', old.key, old.version using errcode = 'check_violation';
+  end if;
+  return new;
+end $$;
+create trigger question_set_guard before update on platform.question_set
+  for each row execute function platform.question_set_guard();
+
+create or replace function platform.question_set_member_guard() returns trigger
+language plpgsql as $$
+declare
+  v_status text;
+begin
+  select s.status into v_status from platform.question_set s
+  where s.id = case when tg_op = 'DELETE' then old.set_id else new.set_id end;
+  if tg_op = 'UPDATE' or v_status is distinct from 'draft' then
+    raise exception 'question set members change only while the set is a draft' using errcode = 'check_violation';
+  end if;
+  return case when tg_op = 'DELETE' then old else new end;
+end $$;
+create trigger question_set_member_guard before insert or update or delete on platform.question_set_member
+  for each row execute function platform.question_set_member_guard();
+
+create or replace function platform.industry_pack_guard() returns trigger
+language plpgsql as $$
+begin
+  if (new.key, new.version, new.title, new.content) is distinct from (old.key, old.version, old.title, old.content) then
+    raise exception 'industry pack %/% is immutable; register a new version', old.key, old.version using errcode = 'check_violation';
+  end if;
+  return new;
+end $$;
+create trigger industry_pack_guard before update on platform.industry_pack
+  for each row execute function platform.industry_pack_guard();
+
+-- ---------------------------------------------------------------------------
 -- 경로표: 과제 × 채널 × 차선. 채널은 고객사의 AI 구성(platform.tenant.ai_channel).
 --   active  기본으로 도는 버전
 --   canary  share 비율의 대상에서만 도는 버전(일부 적용)
@@ -297,6 +369,8 @@ call app.rls('ai.prompt_block', '(select app.can_curate())', '(select app.is_sys
 revoke all on app.tenant_seed from public;
 revoke execute on function app.tenant_seed_init() from public;
 revoke execute on function platform.prompt_route_guard(), platform.eval_passed(uuid, text) from public;
+revoke execute on function platform.prompt_version_guard(), platform.question_def_guard(), platform.question_set_guard(),
+                           platform.question_set_member_guard(), platform.industry_pack_guard() from public;
 revoke execute on function app.decision_draw(text, uuid, int), app.resolve_prompt(text, uuid),
                            ai.refresh_prompt_block(date) from public;
 grant execute on function app.decision_draw(text, uuid, int), app.resolve_prompt(text, uuid),

@@ -19,7 +19,13 @@ const LAYERS = {
   ai: ['contracts'],
   'analytics-gate': ['db', 'contracts'],
   pipeline: ['contracts', 'domain', 'db', 'ai'],
+  prompts: ['contracts', 'db'],
   api: ['contracts', 'domain', 'db', 'ai', 'analytics-gate'],
+};
+
+// 시험 파일만 더 import할 수 있는 패키지(운영 코드는 쓰지 않는다). 파이프라인 시험은 실제 프롬프트를 등록해 쓴다.
+const TEST_LAYERS = {
+  pipeline: ['prompts'],
 };
 
 // 외부 모듈 → 그것을 import할 수 있는 패키지
@@ -76,7 +82,8 @@ for (const pkg of packages) {
       }
       if (spec.startsWith('@sales-ai/')) {
         const [, name, sub] = spec.match(/^@sales-ai\/([^/]+)(?:\/(.+))?$/) ?? [];
-        if (!allowed.has(name) && name !== pkg) problems.push(`${rel}: '${spec}' (${pkg}은 ${[...allowed].join(', ') || '아무것도'}만 import)`);
+        const ok = allowed.has(name) || name === pkg || (isTest && (TEST_LAYERS[pkg] ?? []).includes(name));
+        if (!ok) problems.push(`${rel}: '${spec}' (${pkg}은 ${[...allowed].join(', ') || '아무것도'}만 import)`);
         if (!declared.has(`@sales-ai/${name}`)) problems.push(`${rel}: '${spec}'를 package.json에 적지 않음`);
         if ((sub === 'testing' || sub === 'fake') && !isTest) problems.push(`${rel}: 시험 도우미를 운영 코드에서 import '${spec}'`);
         continue;

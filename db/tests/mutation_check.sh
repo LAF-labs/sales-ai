@@ -135,6 +135,20 @@ drop policy tenant_select on ai.model_batch; create policy tenant_select on ai.m
 create or replace function core.label_call(p_call_id uuid, p_class text, p_outcome text, p_source text) returns int language plpgsql as $$ declare v_lead uuid; v_round int; v_start timestamptz; begin if not app.is_system() then raise exception 'system' using errcode = '42501'; end if; if p_source is not null and p_source not in ('jev', 'llm', 'rule') then raise exception 'source' using errcode = '22023'; end if; select k.lead_id, k.round_no, k.started_at into v_lead, v_round, v_start from core.call k where k.tenant_id = app.tenant_id() and k.id = p_call_id for update; if not found then return null; end if; update core.call k set conversation_class = p_class, outcome = p_outcome, outcome_source = case when p_outcome is null then null else p_source end where k.tenant_id = app.tenant_id() and k.id = p_call_id; if p_class = 'conversation' and v_round is null then update core.lead l set round_count = l.round_count + 1, status = case when l.status = 'assigned' then 'in_progress' else l.status end, first_call_at = coalesce(l.first_call_at, v_start) where l.tenant_id = app.tenant_id() and l.id = v_lead returning l.round_count into v_round; update core.call set round_no = v_round where tenant_id = app.tenant_id() and id = p_call_id; end if; return case when p_class = 'conversation' then v_round end; end $$;
 # 같은 통화를 다시 분류하면 차수가 또 늘어난다
 create or replace function core.label_call(p_call_id uuid, p_class text, p_outcome text, p_source text) returns int language plpgsql as $$ declare v_lead uuid; v_round int; v_start timestamptz; begin if not app.is_system() then raise exception 'system' using errcode = '42501'; end if; if p_source is not null and p_source not in ('jev', 'llm', 'rule') then raise exception 'source' using errcode = '22023'; end if; select k.lead_id, k.round_no, k.started_at into v_lead, v_round, v_start from core.call k where k.tenant_id = app.tenant_id() and k.id = p_call_id for update; if not found then return null; end if; update core.call k set conversation_class = p_class, outcome = case when k.outcome_source = 'human' then k.outcome else p_outcome end, outcome_source = case when k.outcome_source = 'human' then k.outcome_source when p_outcome is null then null else p_source end where k.tenant_id = app.tenant_id() and k.id = p_call_id; if p_class = 'conversation' then update core.call set round_no = null where tenant_id = app.tenant_id() and id = p_call_id; update core.lead l set round_count = l.round_count + 1, status = case when l.status = 'assigned' then 'in_progress' else l.status end, first_call_at = coalesce(l.first_call_at, v_start) where l.tenant_id = app.tenant_id() and l.id = v_lead returning l.round_count into v_round; update core.call set round_no = v_round where tenant_id = app.tenant_id() and id = p_call_id; end if; return case when p_class = 'conversation' then v_round end; end $$;
+# 등록한 프롬프트 글을 고칠 수 있게 한다(내용 해시는 계속 계산한다)
+do $m$ declare d text; begin d := pg_get_functiondef('platform.prompt_version_guard()'::regprocedure); execute replace(d, $r$if tg_op = 'UPDATE' and$r$, $r$if false and$r$); end $m$;
+# 판단 질문의 글을 고칠 수 있게 한다
+drop trigger question_def_guard on platform.question_def;
+# 판단 묶음의 모델을 바꿀 수 있게 한다
+drop trigger question_set_guard on platform.question_set;
+# 켠 판단 묶음의 구성원을 바꿀 수 있게 한다
+drop trigger question_set_member_guard on platform.question_set_member;
+# 업종 팩의 내용을 고칠 수 있게 한다
+drop trigger industry_pack_guard on platform.industry_pack;
+# 업종 팩 복사를 시스템 컨텍스트 밖에서도 부를 수 있게 한다
+do $m$ declare d text; begin d := pg_get_functiondef('app.apply_industry_pack()'::regprocedure); execute replace(d, $r$if not app.is_system() then$r$, $r$if false then$r$); end $m$;
+# 짚을 포인트의 화법을 플레이북 버전에서 찾지 않고 받은 키를 그대로 쓴다
+do $m$ declare d text; begin d := pg_get_functiondef('ai.next_point_normalize()'::regprocedure); execute replace(d, $r$select jsonb_build_object('key', s ->> 'key', 'title', s ->> 'title') into v_track$r$, $r$v_track := jsonb_build_object('key', v_key, 'title', v_key); perform 1$r$); end $m$;
 MUTATIONS
 
 echo "mutations: $i, not caught: $missed"

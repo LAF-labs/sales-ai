@@ -1,0 +1,52 @@
+{
+  "callback_requested": {
+    "qtype": "noul",
+    "risk_class": "medium",
+    "default_accept": 0.9,
+    "instructions": "Did the customer ask to be called again later, or agree to a time the rep suggested for the next call?"
+  },
+  "dnc_requested": {
+    "qtype": "noul",
+    "risk_class": "high",
+    "default_accept": 0.95,
+    "instructions": "Did the customer ask not to be called or contacted again, or ask for their number or details to be deleted?"
+  },
+  "purchase_intent": {
+    "qtype": "noul",
+    "risk_class": "high",
+    "default_accept": 0.95,
+    "instructions": "Did the customer clearly agree in this call to buy, sign up, book, or go ahead with a contract or payment?"
+  },
+  "declined": {
+    "qtype": "noul",
+    "risk_class": "medium",
+    "default_accept": 0.9,
+    "instructions": "Did the customer clearly say they will not buy or want to stop considering the offer?"
+  },
+  "other_person": {
+    "qtype": "noul",
+    "risk_class": "medium",
+    "default_accept": 0.9,
+    "instructions": "Did the person who answered indicate that they are not the person the rep meant to reach, for example a wrong number or someone else picking up?"
+  },
+  "conversation": {
+    "qtype": "noul",
+    "risk_class": "low",
+    "default_accept": 0.85,
+    "instructions": "Did the rep and the customer actually talk about the inquiry, beyond a greeting, a voicemail, or an automated message?"
+  },
+  "concept.present": {
+    "qtype": "noul",
+    "param_kind": "concept",
+    "risk_class": "medium",
+    "default_accept": 0.9,
+    "instructions": "Does this occur in the call: {label} — {description}"
+  },
+  "playbook.covered": {
+    "qtype": "noul",
+    "param_kind": "playbook_item",
+    "risk_class": "low",
+    "default_accept": 0.85,
+    "instructions": "Did the rep carry out this step of the call playbook: {label} — {description}"
+  }
+}

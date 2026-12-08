@@ -1,5 +1,6 @@
 // 통화 파이프라인의 황금 시험: 지어낸 통화를 녹음부터 브리프까지 실제 스키마에 대고 돌린다. db/tests/with_db.sh 안에서만 돈다.
-// 모델, 판단 모델, 전사, 저장소는 가짜다(모델 이름도 지어낸 fake-*). 프롬프트와 업종 팩은 자리 표시다.
+// 모델, 판단 모델, 전사, 저장소는 가짜다(모델 이름도 지어낸 fake-*). 프롬프트, 판단 질문, 업종 팩의 지식 겹은
+// 레포의 실제 파일(prompts/)을 등록기로 넣고 관문을 거친 것처럼 올린다. 고객사의 개념, 항목, 플레이북은 지어낸 것이다.
 // 확인하는 것: 가림(이름·번호가 모델에 가지 않음), 음성 삭제 순서, 근거 검사, 차수, 재통화 권장, 짚을 포인트 차선,
 // 다시 돌리면 모델을 다시 부르지 않음, 캐시 앞부분이 통화마다 같음, 판단 모델 실패 시 대체, 짧은 통화와 미연결의 갈래,
 // 배치 제출·수거, 작업 큐를 거친 처리, 다른 고객사의 통화를 찾지 못함.
@@ -8,9 +9,10 @@ import assert from 'node:assert/strict';
 import { gunzipSync } from 'node:zlib';
 import { ZERO_USAGE, type JudgeAnswer, type JudgeRequest, type JudgeResult, type ModelRequest } from '@sales-ai/ai';
 import { FakeJudge, FakeModelClient, estimateTokens } from '@sales-ai/ai/fake';
-import { FieldCipher, JobQueue, type Database } from '@sales-ai/db';
+import { FieldCipher, JobQueue, PlatformDb, type Database } from '@sales-ai/db';
 import { adminExec, adminQuery, testDatabase, testEnv } from '@sales-ai/db/testing';
 import { toLines } from '@sales-ai/domain';
+import { loadRegistry, registerAll, type ModelMap, type RegisterReport } from '@sales-ai/prompts';
 import {
   Worker,
   collectPointsBatches,
@@ -123,33 +125,43 @@ function comprehendFor(req: ModelRequest) {
   };
 }
 
-const POINTS = {
-  points: [
-    { title: '자재 비교표 확인', why: '비교표를 보고 다시 이야기하기로 함', opener: '보내드린 자재 비교표 보셨어요?', concept_key: null, ev: [7, 8] },
-    { title: '가격 차이의 이유', why: '다른 곳 견적이 더 싸다고 함', opener: '견적 차이가 어디서 나는지 같이 볼까요?', concept_key: 'price_objection', ev: [5] },
-    { title: '근거 없는 포인트', why: '', opener: '아무 말', concept_key: null, ev: [] }, // 근거 없음 → 버림
-  ],
-};
+// 짚을 포인트: 화법은 보여 준 화법 목록(<tracks>)의 번호로 고른다. 근거 없는 포인트는 트리거가 버린다.
+function pointsFor(req: ModelRequest) {
+  const tracks = req.data.find((d) => d.tag === 'tracks')?.body ?? '';
+  const price = /^(\d+)\|[^|]*\|가격 응대\|/m.exec(tracks);
+  return {
+    obstacle: { text: '다른 곳 견적이 더 싸다고 느낌', ev: [5] },
+    points: [
+      { title: '자재 비교표 확인', why: '비교표를 보고 다시 이야기하기로 함', opener: '보내드린 자재 비교표 보셨어요?', track: null, ev: [7, 8] },
+      { title: '가격 차이의 이유', why: '다른 곳 견적이 더 싸다고 함', opener: '견적 차이가 어디서 나는지 같이 볼까요?', track: price ? Number(price[1]) : null, ev: [5] },
+      { title: '근거 없는 포인트', why: '', opener: '아무 말', track: null, ev: [] }, // 근거 없음 → 버림
+    ],
+    avoid: { text: '먼저 값을 깎아 주겠다고 하지 않기', ev: [5] },
+  };
+}
 
-const SCAN_FALLBACK = {
-  questions: [
-    { key: 'callback_requested', p: 0.9 },
-    { key: 'dnc_requested', p: 0.05 },
-    { key: 'purchase_intent', p: 0.6 },
-    { key: 'declined', p: 0.1 },
-    { key: 'other_person', p: 0.02 },
-  ],
-  concepts: [{ key: 'price_objection', p: 0.85 }],
-};
+// 대체 과제: <questions>의 번호마다 확률을 답한다. 질문 글로 판단 모델이 받은 질문을 찾아 같은 확률표를 쓴다.
+// 없는 번호(99)는 코드가 버린다.
+function fallbackFor(req: ModelRequest) {
+  const body = req.data.find((d) => d.tag === 'questions')?.body ?? '';
+  const answers = body.split('\n').flatMap((line) => {
+    const m = /^(\d+)\. (.*)$/.exec(line);
+    if (!m) return [];
+    const jq = lastJudge?.questions.find((x) => x.text === m[2]);
+    return [{ q: Number(m[1]), p: jq ? pOf(lastJudge!.taskKey, jq) : 0 }];
+  });
+  return { answers: [...answers, { q: 99, p: 1 }] };
+}
 
 function respond(req: ModelRequest): unknown {
   switch (req.taskKey) {
     case 'call.comprehend':
       return comprehendFor(req);
     case 'call.scan_fallback':
-      return SCAN_FALLBACK;
+    case 'call.gate_b_fallback':
+      return fallbackFor(req);
     case 'call.points':
-      return POINTS;
+      return pointsFor(req);
     default:
       throw new Error(`예상하지 않은 과제 ${req.taskKey}`);
   }
@@ -159,11 +171,15 @@ const SCAN_P: Record<string, number> = { callback_requested: 0.95, dnc_requested
 const GATE_B_P: Record<string, number> = { conversation: 0.2, callback_requested: 0.1, dnc_requested: 0.05, other_person: 0.05 };
 const PARAM_P: Record<string, number> = { price_objection: 0.9, value_frame: 0.7, needs: 0.9, budget: 0.85, price: 0.3 };
 let jevDown = false;
+let lastJudge: JudgeRequest | null = null;
+
+const pOf = (taskKey: string, q: { key: string; param: string }) =>
+  q.param === '' ? ((taskKey === 'call.gate_b' ? GATE_B_P : SCAN_P)[q.key] ?? 0) : (PARAM_P[q.param] ?? 0);
 
 function judgeRespond(req: JudgeRequest): readonly JudgeAnswer[] | JudgeResult {
+  lastJudge = req;
   if (jevDown) return { ok: false, failure: 'api_error', code: 'http_503', retryable: true, model: null, usage: ZERO_USAGE, latencyMs: 1 };
-  const fixed = req.taskKey === 'call.gate_b' ? GATE_B_P : SCAN_P;
-  return req.questions.map((q) => ({ key: q.key, param: q.param, p: q.param === '' ? (fixed[q.key] ?? 0) : (PARAM_P[q.param] ?? 0) }));
+  return req.questions.map((q) => ({ key: q.key, param: q.param, p: pOf(req.taskKey, q) }));
 }
 
 // ── 준비 ─────────────────────────────────────────────────────────────────────
@@ -175,15 +191,11 @@ let transcriber: ScriptedTranscriber;
 let deps: PipelineDeps;
 const cipher = new FieldCipher(Buffer.alloc(32, 0x2a));
 
-const PV = { comprehend: id(0x901), comprehendShadow: id(0x902), scanFallback: id(0x903), gateBFallback: id(0x904), points: id(0x905) };
-const QSET = { scan: id(0x951), scanShadow: id(0x952), gateB: id(0x953) };
 const CONCEPT = { price: id(0x961), value: id(0x962) };
 
 const SEED_SQL = `
-insert into platform.industry_pack (key, version, title, content, status) values
-  ('it_pack', 1, '시험 팩', '{"prompt_layer": "[업종 팩 자리 표시]"}', 'active');
 insert into platform.tenant (id, slug, name, status, industry_pack_key, settings) values
-  ('${T}',  'it-pipeline',   '파이프라인 시험', 'active', 'it_pack', '{"points": {"control_share": 0}}'),
+  ('${T}',  'it-pipeline',   '파이프라인 시험', 'active', 'general', '{"points": {"control_share": 0}}'),
   ('${T2}', 'it-pipeline-2', '다른 시험 고객사', 'active', null, '{}');
 insert into platform.user_account (id, auth_subject, display_name) values
   ('${id(0xf1)}', 'it-sub-pipe-rep', '시험 영업'),
@@ -201,55 +213,83 @@ insert into core.custom_field_def (tenant_id, entity, key, label, dtype, extract
   ('${T}', 'contact', 'scope',       '공사 범위', 'text',   true, '[항목 설명 자리 표시]', 3),
   ('${T}', 'contact', 'move_date',   '입주 시기', 'date',   true, '[항목 설명 자리 표시]', 4);
 insert into kb.concept (tenant_id, id, ctype, key, label, description) values
-  ('${T}', '${CONCEPT.price}', 'objection',  'price_objection', '가격 부담',     '[개념 설명 자리 표시]'),
-  ('${T}', '${CONCEPT.value}', 'talk_track', 'value_frame',     '자재 등급 비교', '[개념 설명 자리 표시]');
+  ('${T}', '${CONCEPT.price}', 'objection',  'price_objection', '가격 부담',     '고객이 가격이 비싸다거나 다른 곳보다 비싸다고 말함'),
+  ('${T}', '${CONCEPT.value}', 'talk_track', 'value_frame',     '자재 등급 비교', '');
 insert into kb.playbook (tenant_id, id, name) values ('${T}', '${id(0x971)}', '기본');
 insert into kb.playbook_version (tenant_id, playbook_id, version, sections, status, approved_by, approved_at) values
   ('${T}', '${id(0x971)}', 1,
-   '[{"key": "needs", "title": "필요 확인", "body": "[자리 표시]", "concept_ids": []},
-     {"key": "budget", "title": "예산 확인", "body": "[자리 표시]", "concept_ids": []},
-     {"key": "price", "title": "가격 응대", "body": "[자리 표시]", "concept_ids": ["${CONCEPT.price}", "${CONCEPT.value}"]}]',
+   '[{"key": "needs", "title": "필요 확인", "body": "왜 문의했는지 묻는다", "concept_ids": []},
+     {"key": "budget", "title": "예산 확인", "body": "생각하는 예산 범위를 묻는다", "concept_ids": []},
+     {"key": "price", "title": "가격 응대", "body": "비싸다고 하면 자재 등급과\\n공사 기간을 견주어 설명한다", "concept_ids": ["${CONCEPT.price}", "${CONCEPT.value}"]}]',
    'active', '${LEADER}', now());
 
-insert into platform.prompt_version (id, task_key, version, provider, model, params, system_prompt, content_hash, status) values
-  ('${PV.comprehend}',       'call.comprehend',      1, 'fake', 'fake-haiku-v1', '{"max_tokens": 2000}', '[공통 지시 자리 표시: 통화 이해]', 'it-comprehend-1', 'active'),
-  ('${PV.comprehendShadow}', 'call.comprehend',      2, 'fake', 'fake-haiku-v2', '{"max_tokens": 2000}', '[공통 지시 자리 표시: 통화 이해 v2]', 'it-comprehend-2', 'shadow'),
-  ('${PV.scanFallback}',     'call.scan_fallback',   1, 'fake', 'fake-haiku-v1', '{"max_tokens": 800}',  '[공통 지시 자리 표시: 훑기 대체]', 'it-scan-fb-1', 'active'),
-  ('${PV.gateBFallback}',    'call.gate_b_fallback', 1, 'fake', 'fake-haiku-v1', '{"max_tokens": 300}',  '[공통 지시 자리 표시: 관문 B 대체]', 'it-gate-b-fb-1', 'active'),
-  ('${PV.points}',           'call.points',          1, 'fake', 'fake-opus-v1',  '{"max_tokens": 1500, "effort": "high"}', '[공통 지시 자리 표시: 짚을 포인트]', 'it-points-1', 'active');
-insert into platform.eval_run (prompt_version_id, stage, metrics, passed)
-select v, 'gold', '{"n": 50}', true from unnest(array['${PV.comprehend}', '${PV.comprehendShadow}', '${PV.scanFallback}', '${PV.gateBFallback}', '${PV.points}']::uuid[]) v;
-insert into platform.prompt_route (task_key, channel, lane, prompt_version_id) values
-  ('call.comprehend',      'standard', 'active', '${PV.comprehend}'),
-  ('call.comprehend',      'standard', 'shadow', '${PV.comprehendShadow}'),
-  ('call.scan_fallback',   'standard', 'active', '${PV.scanFallback}'),
-  ('call.gate_b_fallback', 'standard', 'active', '${PV.gateBFallback}'),
-  ('call.points',          'standard', 'active', '${PV.points}');
 insert into platform.model_price (provider, model, effective_from, input_per_mtok, output_per_mtok, cache_read_per_mtok,
                                   cache_write_5m_per_mtok, cache_write_1h_per_mtok, batch_discount, source) values
   ('fake', 'fake-haiku-v1', '2026-01-01', 1, 5, 0.1, 1.25, 2, 0.5, 'test fixture'),
   ('fake', 'fake-haiku-v2', '2026-01-01', 1, 5, 0.1, 1.25, 2, 0.5, 'test fixture'),
   ('fake', 'fake-opus-v1',  '2026-01-01', 5, 25, 0.5, 6.25, 10, 0.5, 'test fixture');
-
-insert into platform.question_def (key, version, qtype, instructions, param_kind, status) values
-  ('callback_requested', 1, 'noul', '[판단 질문 자리 표시: 재통화 요청]', null, 'active'),
-  ('dnc_requested',      1, 'noul', '[판단 질문 자리 표시: 연락 거부]', null, 'active'),
-  ('purchase_intent',    1, 'noul', '[판단 질문 자리 표시: 구매 의사]', null, 'active'),
-  ('declined',           1, 'noul', '[판단 질문 자리 표시: 거절]', null, 'active'),
-  ('other_person',       1, 'noul', '[판단 질문 자리 표시: 다른 사람]', null, 'active'),
-  ('conversation',       1, 'noul', '[판단 질문 자리 표시: 대화 성립]', null, 'active'),
-  ('concept.present',    1, 'noul', '[판단 질문 자리 표시: {label} / {description}]', 'concept', 'active'),
-  ('playbook.covered',   1, 'noul', '[판단 질문 자리 표시: {label}]', 'playbook_item', 'active');
-insert into platform.question_set (id, key, version, model, status) values
-  ('${QSET.scan}',       'call.scan',   1, 'fake-jev-v1', 'active'),
-  ('${QSET.scanShadow}', 'call.scan',   2, 'fake-jev-v2', 'shadow'),
-  ('${QSET.gateB}',      'call.gate_b', 1, 'fake-jev-v1', 'active');
-insert into platform.question_set_member (set_id, question_key, question_version)
-select s, k, 1 from unnest(array['${QSET.scan}', '${QSET.scanShadow}']::uuid[]) s,
-       unnest(array['callback_requested', 'dnc_requested', 'purchase_intent', 'declined', 'other_person', 'concept.present', 'playbook.covered']) k;
-insert into platform.question_set_member (set_id, question_key, question_version)
-select '${QSET.gateB}', k, 1 from unnest(array['conversation', 'callback_requested', 'dnc_requested', 'other_person']) k;
 `;
+
+// 등록기로 실제 프롬프트, 질문, 묶음, 업종 팩을 넣는다. 모델 표는 지어낸 이름이다.
+// 두 번째 표(이해 모델과 판단 모델만 다름)로 다시 등록하면 그 과제만 새 버전이 생긴다: 그것을 그림자로 쓴다.
+const PROMPTS = new URL('../../../prompts', import.meta.url).pathname;
+const MAP: ModelMap = {
+  reader: { provider: 'fake', model: 'fake-haiku-v1' },
+  points: { provider: 'fake', model: 'fake-opus-v1' },
+  judge: { provider: 'fake', model: 'fake-jev-v1' },
+};
+const NEXT: ModelMap = { ...MAP, reader: { provider: 'fake', model: 'fake-haiku-v2' }, judge: { provider: 'fake', model: 'fake-jev-v2' } };
+
+async function seedRegistry(): Promise<void> {
+  if (env === null) return;
+  const platform = new PlatformDb({ connectionString: env.platformUrl });
+  let main: RegisterReport;
+  let next: RegisterReport;
+  try {
+    const reg = loadRegistry(PROMPTS);
+    main = await registerAll(platform, reg, MAP);
+    next = await registerAll(platform, reg, NEXT);
+  } finally {
+    await platform.close();
+  }
+  const pick = (r: RegisterReport, kind: string, key: string) => {
+    const it = r.items.find((i) => i.kind === kind && i.key === key);
+    assert.ok(it, `${kind} ${key}가 등록되지 않음`);
+    return it;
+  };
+  // 그림자 과제만 새 버전이 생겼다(포인트 모델은 같으므로 같은 버전)
+  assert.equal(pick(next, 'prompt', 'call.points').id, pick(main, 'prompt', 'call.points').id);
+  assert.notEqual(pick(next, 'prompt', 'call.comprehend').id, pick(main, 'prompt', 'call.comprehend').id);
+
+  // 관문(docs/design/05 6장)을 거친 것으로 친다: 평가 기록 → 상태 → 경로. 같은 DB의 다른 시험이 먼저 등록하면
+  // 이 버전이 그 과제의 첫 버전이 아닐 수 있으므로 첫 출시 예외에 기대지 않고 세 관문을 모두 통과시킨다.
+  const tasks = ['call.comprehend', 'call.scan_fallback', 'call.gate_b_fallback', 'call.points'];
+  const active = tasks.map((k) => pick(main, 'prompt', k).id!);
+  const shadow = pick(next, 'prompt', 'call.comprehend').id!;
+  await adminExec(
+    env,
+    `insert into platform.eval_run (prompt_version_id, stage, metrics, passed)
+     select v, g, '{"n": 50}'::jsonb, true from unnest($1::uuid[]) v, unnest(array['gold', 'shadow', 'canary']) g
+     union all select $2::uuid, 'gold', '{"n": 50}'::jsonb, true`,
+    [active, shadow],
+  );
+  await adminExec(env, `update platform.prompt_version set status = 'active' where id = any($1::uuid[])`, [active]);
+  await adminExec(env, `update platform.prompt_version set status = 'shadow' where id = $1`, [shadow]);
+  for (const [k, v] of tasks.map((k, n) => [k, active[n]!] as const)) {
+    await adminExec(env, `insert into platform.prompt_route (task_key, channel, lane, prompt_version_id) values ($1, 'standard', 'active', $2)`, [k, v]);
+  }
+  await adminExec(env, `insert into platform.prompt_route (task_key, channel, lane, prompt_version_id) values ('call.comprehend', 'standard', 'shadow', $1)`, [shadow]);
+  const sets = [pick(main, 'question_set', 'call.scan').id!, pick(main, 'question_set', 'call.gate_b').id!];
+  await adminExec(env, `update platform.question_set set status = 'active' where id = any($1::uuid[])`, [sets]);
+  await adminExec(env, `update platform.question_set set status = 'shadow' where id = $1`, [pick(next, 'question_set', 'call.scan').id]);
+  await adminExec(
+    env,
+    `update platform.question_def d set status = 'active' from platform.question_set_member m
+     where m.set_id = any($1::uuid[]) and d.key = m.question_key and d.version = m.question_version and d.status <> 'active'`,
+    [sets],
+  );
+  await adminExec(env, `update platform.industry_pack set status = 'active' where key = 'general' and version = $1`, [pick(main, 'pack', 'general').version]);
+}
 
 // 시나리오 i의 문의, 연락처(이름·번호는 시험 키로 봉인), 통화, 녹음
 async function seedScenario(i: number, opts: { connected: boolean; talkSeconds: number }): Promise<void> {
@@ -290,6 +330,7 @@ before(async () => {
   audio = new MemoryAudio();
   transcriber = new ScriptedTranscriber();
   deps = { db, models, batches: { fake: models }, judge, transcriber, audio, cipher, clock: () => NOW };
+  await seedRegistry();
   await adminExec(env, SEED_SQL);
   for (const i of [1, 2, 3, 6]) await seedScenario(i, { connected: true, talkSeconds: 300 });
   await seedScenario(4, { connected: true, talkSeconds: 20 });
@@ -369,6 +410,13 @@ test('통화 한 건: 녹음 → 가린 전사 → 이해·훑기 → 대조 →
       ['shadow', 'jev', 'fake-jev-v2', false],
     ],
   );
+  // 판단 질문은 등록한 영어 지시문에 고객사의 개념과 플레이북 항목을 채운 것이다. 설명이 빈 개념은 꼬리 기호가 없고,
+  // 여러 줄의 항목 설명은 한 줄로 펴진다.
+  const scanQs = judge.calls.find((c) => c.taskKey === 'call.scan')!.questions;
+  assert.equal(scanQs.length, 5 + 2 + 3);
+  assert.ok(scanQs.every((x) => !/[—–-]\s*$/.test(x.text) && !x.text.includes('\n')));
+  assert.ok(scanQs.some((x) => x.param === 'value_frame' && x.text.endsWith('자재 등급 비교')));
+  assert.ok(scanQs.some((x) => x.param === 'price' && x.text.includes('자재 등급과 공사 기간')));
 
   // 대조: 관찰, 확인 카드(최대 2장, 애매한 구매 의사 > 재통화 시점), 라벨과 차수
   const obs = await q<{ key: string; source: string }>(
@@ -412,25 +460,54 @@ test('통화 한 건: 녹음 → 가린 전사 → 이해·훑기 → 대조 →
   assert.equal(plan?.output.control, false);
   assert.equal(plan?.output.for_round, 2);
 
-  // 짚을 포인트: 근거 없는 것은 버리고 2개. 실시간 차선.
-  const [np] = await q<{ lane: string; points: Array<{ title: string; evidence: unknown }>; model_version: string }>(
-    `select lane, points, model_version from ai.next_point where call_id = $1 and is_current and mode = 'active'`,
-    [call(1)],
-  );
+  // 짚을 포인트: 근거 없는 것은 버리고 2개. 화법 번호는 승인 화법의 항목으로 바뀐다. 실시간 차선.
+  const [np] = await q<{
+    id: string;
+    lane: string;
+    model_version: string;
+    obstacle: { text: string; evidence: unknown[] } | null;
+    points: Array<{ title: string; track: { key: string; title: string } | null; evidence: unknown[] }>;
+    avoid: { text: string } | null;
+    drop_counts: Record<string, number>;
+  }>(`select id, lane, model_version, obstacle, points, avoid, drop_counts from ai.next_point where call_id = $1 and is_current and mode = 'active'`, [call(1)]);
   assert.equal(np?.lane, 'realtime');
   assert.equal(np?.model_version, 'fake-opus-v1');
-  assert.deepEqual(np?.points.map((p) => p.title), ['자재 비교표 확인', '가격 차이의 이유']);
+  assert.deepEqual(np?.points.map((p) => [p.title, p.track]), [
+    ['자재 비교표 확인', null],
+    ['가격 차이의 이유', { key: 'price', title: '가격 응대' }],
+  ]);
+  assert.ok(np?.points.every((p) => p.evidence.length > 0));
+  assert.equal(np?.obstacle?.text, '다른 곳 견적이 더 싸다고 느낌');
+  assert.equal(np?.avoid?.text, '먼저 값을 깎아 주겠다고 하지 않기');
+  assert.deepEqual(np?.drop_counts, { no_evidence: 1 });
+  // 포인트 요청은 실제 프롬프트(등록한 버전의 글)를 앞부분에 싣고, 화법 목록에 승인 화법이 번호로 있다
+  const ptsReq = callsFor('call.points').at(-1)!;
+  assert.ok(ptsReq.params.system[0]!.text.includes('짚을 포인트'));
+  assert.match(String(ptsReq.params.messages[0]!.content), /^1\|price_objection\|가격 응대\|/m);
 
   // 브리프: 2차, 상황·사실·걸림돌·약속 칸은 출처를 갖고, 포인트와 놓친 것(가격 응대)이 들어간다.
-  const [brief] = await q<{ round_no: number; kind: string; control_arm: boolean; points_id: string | null; content: { cells: Array<{ slot: string; text: string; src: unknown[] }>; points: unknown[]; coaching: { missed: { text: string } | null; strength: { text: string } | null } } }>(
+  const [brief] = await q<{
+    round_no: number;
+    kind: string;
+    control_arm: boolean;
+    points_id: string | null;
+    content: {
+      cells: Array<{ slot: string; text: string; src: unknown[] }>;
+      focus: { next_point_id: string; obstacle: { text: string } | null; points: Array<{ title: string; track: unknown }>; avoid: { text: string } | null } | null;
+      coaching: { missed: { text: string } | null; strength: { text: string } | null };
+    };
+  }>(
     'select round_no, kind, control_arm, points_id, content from ai.brief where id = $1',
     [r.briefId],
   );
   assert.equal(brief?.round_no, 2);
   assert.equal(brief?.kind, 'followup');
   assert.equal(brief?.control_arm, false);
-  assert.ok(brief?.points_id);
-  assert.equal(brief?.content.points.length, 2);
+  assert.equal(brief?.points_id, np?.id);
+  assert.equal(brief?.content.focus?.next_point_id, np?.id);
+  assert.deepEqual(brief?.content.focus?.points.map((p) => p.title), ['자재 비교표 확인', '가격 차이의 이유']);
+  assert.equal(brief?.content.focus?.obstacle?.text, np?.obstacle?.text);
+  assert.equal(brief?.content.focus?.avoid?.text, np?.avoid?.text);
   assert.ok(brief?.content.cells.every((c) => c.src.length > 0));
   const slots = brief?.content.cells.map((c) => c.slot) ?? [];
   for (const s of ['situation', 'facts', 'obstacles', 'commitments']) assert.ok(slots.includes(s), `브리프에 ${s} 칸이 없음`);
@@ -491,7 +568,7 @@ test('다음 통화가 내일이면 포인트는 배치로: 제출 → 수거 �
   assert.equal(comp[0]!.params.system.length, 3);
   assert.ok(comp[0]!.params.system.every((s) => s.cache_control.ttl === '1h'));
   // 바뀌는 것(전사)은 앞부분이 아니라 사용자 메시지에만 있다.
-  assert.ok(!comp[0]!.prefix.includes('오후 4시'));
+  assert.ok(!comp[0]!.prefix.includes('자재 비교표 같은 거') && !comp[0]!.prefix.includes('32평'));
 
   const pointsBefore = callsFor('call.points').length;
   const sub = await submitPointsBatch(deps, T);
@@ -528,6 +605,10 @@ test('판단 모델이 실패하면 같은 질문을 대체 과제로 묻고 출
   assert.deepEqual(passes, [{ mode: 'active', source: 'llm', model_version: 'fake-haiku-v1' }]);
   const fb = callsFor('call.scan_fallback');
   assert.equal(fb.length, 1);
+  // 대체 과제는 판단 모델이 받은 질문을 같은 순서, 같은 글로 받는다(번호로 답하고 없는 번호는 버린다)
+  const sent = /<questions>\n([\s\S]*?)\n<\/questions>/.exec(String(fb[0]!.params.messages[0]!.content))?.[1]?.split('\n') ?? [];
+  assert.deepEqual(sent.map((l) => l.replace(/^\d+\. /, '')), lastJudge!.questions.map((x) => x.text));
+  assert.ok(fb[0]!.params.system[0]!.text.length > 200);
   const runs = await q<{ task_key: string; status: string; error_code: string | null }>(
     `select task_key, status, error_code from ai.run where subject_id = $1 and task_key in ('call.scan', 'call.scan_fallback') order by task_key`,
     [call(3)],

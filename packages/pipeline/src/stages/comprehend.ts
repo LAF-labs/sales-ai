@@ -2,13 +2,13 @@
 // 받은 뒤 코드가 근거 번호를 구간으로 바꾸고 숫자·날짜를 원문과 맞춰 본다(domain.buildAnalysis). DB 트리거가 같은 규칙으로 한 번 더 거른다.
 // 결과는 ai.call_analysis: 주 차선은 active(현재 분석), 그림자 차선은 shadow(비교에만).
 import { ComprehendOutput, toApiSchema, type Segment } from '@sales-ai/contracts';
-import { buildAnalysis, toLines, type AnalysisDrops, type AnalysisOut, type FactDef } from '@sales-ai/domain';
+import { buildAnalysis, localDate, toLines, type AnalysisDrops, type AnalysisOut, type FactDef } from '@sales-ai/domain';
 import type { ModelClient } from '@sales-ai/ai';
 import type { Tx } from '@sales-ai/db';
 import type { CallInfo, CardInfo } from '../read.ts';
 import { cardDigest } from '../digest.ts';
 import { okOutcome, skipOutcome, type Stage, type StageOutcome } from '../stage.ts';
-import { callTask, type Contract, type ResolvedTask } from '../tasks.ts';
+import { callTask, routeGap, type Contract, type ResolvedTask } from '../tasks.ts';
 
 export const COMPREHEND_TASK = 'call.comprehend';
 export const COMPREHEND_SCHEMA = toApiSchema(ComprehendOutput);
@@ -58,7 +58,7 @@ export function comprehendStage(deps: { models: ModelClient }): Stage<Comprehend
       ];
       const t = await callTask(deps.models, i.task, data, '', ComprehendOutput as Contract<ComprehendOutput>);
       const p = t.primary;
-      if (p === null) return skipOutcome('comprehend:no_route', t.runs);
+      if (p === null) return skipOutcome(`comprehend:${routeGap(i.task)}`, t.runs);
       if (p.value === null) {
         return p.retryable
           ? { status: 'failed', output: null, note: `comprehend:${p.failure}`, retryable: true, runs: t.runs }
@@ -67,7 +67,13 @@ export function comprehendStage(deps: { models: ModelClient }): Stage<Comprehend
       const index = (versionId: string, lane: string) =>
         t.runs.findIndex((r) => r.promptVersionId === versionId && r.lane === lane);
       const build = (value: ComprehendOutput, versionId: string, lane: string): Version => {
-        const b = buildAnalysis({ segments: i.segments, comprehend: value, conceptKeys: i.conceptKeys, facts: i.facts });
+        const b = buildAnalysis({
+          segments: i.segments,
+          comprehend: value,
+          conceptKeys: i.conceptKeys,
+          facts: i.facts,
+          callDate: localDate(i.call.startedAt.toISOString(), i.call.timeZone),
+        });
         return { analysis: b.analysis, drops: b.dropped, promptVersionId: versionId, runIndex: index(versionId, lane) };
       };
       const shadows = t.shadows.flatMap((s) => (s.value ? [build(s.value, s.route.promptVersionId, s.route.lane)] : []));

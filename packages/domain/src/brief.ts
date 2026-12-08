@@ -1,6 +1,6 @@
 // 브리프: 계획(코드) + 템플릿 칸 + 짚을 포인트. 모델이 글을 쓰지 않는다. 칸은 출처 id를 받아야만 문장을 만든다.
 // 템플릿 문구는 화면 문구라 코드에 둔다(모델 프롬프트가 아니다). 바꾸면 TEMPLATE_VERSION을 올린다.
-import type { BriefCell, BriefContent, EvidenceRange, SourceRef } from '@sales-ai/contracts';
+import type { BriefCell, BriefContent, BriefNote, BriefPoint, EvidenceRange, SourceRef } from '@sales-ai/contracts';
 
 export const TEMPLATE_VERSION = 1;
 const CELL_MAX = 80;
@@ -36,7 +36,13 @@ export interface BriefInput {
     readonly n: number | null;
   }>;
   readonly missed: { readonly judgePassId: string; readonly label: string } | null;
-  readonly points: { readonly id: string; readonly items: BriefContent['points'] } | null;
+  // 짚을 포인트 한 판(ai.next_point). 걸림돌·포인트·피할 것이 모두 비었으면 AI 판단 묶음을 보이지 않는다.
+  readonly points: {
+    readonly id: string;
+    readonly obstacle: BriefNote | null;
+    readonly items: readonly BriefPoint[];
+    readonly avoid: BriefNote | null;
+  } | null;
   readonly controlArm: boolean;
 }
 
@@ -103,10 +109,14 @@ export function renderBrief(input: BriefInput): BriefContent {
     }
   }
 
-  const showPoints = input.kind === 'followup' && !input.controlArm && input.points !== null;
+  const p = input.kind === 'followup' && !input.controlArm ? input.points : null;
+  const focus =
+    p && (p.obstacle || p.items.length > 0 || p.avoid)
+      ? { next_point_id: p.id, obstacle: p.obstacle, points: [...p.items], avoid: p.avoid }
+      : null;
   return {
     cells: cells.filter((x): x is BriefCell => x !== null),
-    points: showPoints ? (input.points?.items ?? []) : [],
+    focus,
     coaching: {
       missed: input.missed ? { text: clip(`놓친 것: ${input.missed.label}`), src: [{ type: 'judge_pass', id: input.missed.judgePassId }] } : null,
       strength:

@@ -21,5 +21,5 @@ export {
   type FactDef,
 } from './reconcile.ts';
 export { renderBrief, TEMPLATE_VERSION, type BriefInput, type CardFact } from './brief.ts';
-export { planPoints, localDate, POINTS_POLICY, type PointsPlan, type PointsPlanInput } from './plan.ts';
+export { planPoints, localDate, resolveFactDate, POINTS_POLICY, type PointsPlan, type PointsPlanInput } from './plan.ts';
 export { evaluateGate, MIN_N, NON_INFERIORITY, COST_RATIO, type GateMetrics, type GateStage } from './gate.ts';

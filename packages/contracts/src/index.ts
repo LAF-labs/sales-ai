@@ -6,9 +6,10 @@ export {
   ScanOutput,
   GateBOutput,
   PointsOutput,
+  JudgeFallbackOutput,
   DECISION_KEYS,
   GATE_B_KEYS,
   type DecisionKey,
 } from './outputs.ts';
-export { BriefContent, BriefCell, BriefPoint, SourceRef, BRIEF_SLOTS, type BriefSlot } from './brief.ts';
+export { BriefContent, BriefCell, BriefPoint, BriefNote, BriefFocus, SourceRef, BRIEF_SLOTS, type BriefSlot } from './brief.ts';
 export { toApiSchema } from './api-schema.ts';

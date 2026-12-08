@@ -6,7 +6,7 @@ import type { PipelineDeps } from './ports.ts';
 import { loadCall, loadCard, type CallInfo } from './read.ts';
 import { StageRunner, type StageResult } from './stage.ts';
 import { loadPlan, type StoredPlan } from './stages/plan.ts';
-import { pointsStage, POINTS_SCHEMA, POINTS_TASK, type PointsInput, type StoredPoints } from './stages/points.ts';
+import { loadPreviousPoints, pointsStage, POINTS_SCHEMA, POINTS_TASK, type PointsInput, type StoredPoints } from './stages/points.ts';
 import { loadTranscript, type StoredTranscript } from './stages/transcribe.ts';
 import { resolveTask } from './tasks.ts';
 import { loadTracks } from './tracks.ts';
@@ -26,8 +26,9 @@ export async function pointsInput(
     .map((o) => String(o.key))
     .slice(0, 2);
   const { tracks } = await loadTracks(tx, call.leadId, objections);
+  const previous = await loadPreviousPoints(tx, call);
   const task = await resolveTask(tx, POINTS_TASK, call.id, today, POINTS_SCHEMA);
-  return { call, transcriptId: transcript.id, segments: transcript.segments, card, plan, tracks, task };
+  return { call, transcriptId: transcript.id, segments: transcript.segments, card, plan, tracks, previous, task };
 }
 
 // 통화의 마지막 포인트 계획과 현재 전사본.

@@ -141,10 +141,11 @@ insert into ai.observation (tenant_id, call_id, lead_id, concept_id, transcript_
 insert into platform.question_def (key, version, qtype, instructions, param_kind, status) values
   ('concept.objection', 1, 'noul', 'Did the customer express this concern: {description}?', 'concept', 'active');
 insert into platform.question_set (id, key, version, model, status) values
-  ('00000000-0000-0000-0000-00000000a5e1', 'call.judge', 1, 'judge-model-2026-01-01', 'active');
+  ('00000000-0000-0000-0000-00000000a5e1', 'call.judge', 1, 'judge-model-2026-01-01', 'draft');
 insert into platform.question_set_member (set_id, question_key, question_version) values
   ('00000000-0000-0000-0000-00000000a5e1', 'call.outcome', 1),
   ('00000000-0000-0000-0000-00000000a5e1', 'concept.objection', 1);
+update platform.question_set set status = 'active' where id = '00000000-0000-0000-0000-00000000a5e1';
 insert into ai.judge_pass (tenant_id, id, call_id, lead_id, transcript_id, question_set_id, model_version, results) values
   ('a0000000-0000-0000-0000-000000000001', 'a0000000-0000-0000-0000-000000000501', 'a0000000-0000-0000-0000-000000000201', 'a0000000-0000-0000-0000-000000000101', 'a0000000-0000-0000-0000-000000000301', '00000000-0000-0000-0000-00000000a5e1', 'judge-model-2026-01-01',
    '{"call.outcome": {"answer": "positive", "p": 0.93}, "concept.objection": {"price_too_high": {"p": 0.97}, "no_time": {"p": 0.02}}}'),

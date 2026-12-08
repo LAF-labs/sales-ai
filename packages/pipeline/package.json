@@ -10,5 +10,8 @@
     "@sales-ai/domain": "*",
     "@sales-ai/db": "*",
     "@sales-ai/ai": "*"
+  },
+  "devDependencies": {
+    "@sales-ai/prompts": "*"
   }
 }

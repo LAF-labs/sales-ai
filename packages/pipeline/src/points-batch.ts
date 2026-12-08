@@ -145,7 +145,7 @@ export async function collectPointsBatches(deps: PipelineDeps, tenantId: string)
       } else {
         const attempt = judgeAttempt(ready.rr, result, PointsOutput as Contract<PointsOutput>);
         const run = runRecord(POINTS_TASK, ready.rr, null, result, true, result.ok && attempt.value === null);
-        const v = pointsVersion(attempt, ready.input.segments.length, 0);
+        const v = pointsVersion(attempt, ready.input, 0);
         outcome = v
           ? okOutcome({ ...v, lane: 'batch', shadows: [] }, [run])
           : { status: attempt.retryable ? 'failed' : 'refused', output: null, note: `points:${attempt.failure}`, retryable: attempt.retryable, runs: [run] };

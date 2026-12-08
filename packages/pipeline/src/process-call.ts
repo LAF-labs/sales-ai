@@ -22,7 +22,7 @@ import {
 import { StageRunner, type StageResult } from './stage.ts';
 import { comprehendStage, COMPREHEND_SCHEMA, COMPREHEND_TASK } from './stages/comprehend.ts';
 import { gateA } from './stages/gate-a.ts';
-import { judgeFallbackSchema, judgeFallbackTask, judgeSetKey, judgeStage } from './stages/judge.ts';
+import { JUDGE_FALLBACK_SCHEMA, judgeFallbackTask, judgeSetKey, judgeStage } from './stages/judge.ts';
 import { loadCandidates, planStage } from './stages/plan.ts';
 import { reconcileStage } from './stages/reconcile.ts';
 import { transcribeStage } from './stages/transcribe.ts';
@@ -86,7 +86,7 @@ export async function processCall(deps: PipelineDeps, tenantId: string, callId: 
     card: await loadCardBefore(t, call.contactId, call.startedAt),
     playbook: await loadPlaybook(t, call.leadId),
     sets: await loadQuestionSets(t, judgeSetKey(kind)),
-    fallback: await resolveTask(t, judgeFallbackTask(kind), callId, today, judgeFallbackSchema(kind)),
+    fallback: await resolveTask(t, judgeFallbackTask(kind), callId, today, JUDGE_FALLBACK_SCHEMA),
     comprehend: short ? null : await resolveTask(t, COMPREHEND_TASK, callId, today, COMPREHEND_SCHEMA),
     precision: await loadHaikuPrecision(t),
   }));

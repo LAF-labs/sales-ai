@@ -31,7 +31,7 @@ export interface PromptLayers {
 
 // 바깥에서 온 글(전사본, 카드, 양식 응답)은 지시문에 이어 붙이지 않고 자료 구획에 넣는다.
 export interface DataSection {
-  readonly tag: 'transcript' | 'card' | 'plan' | 'concepts' | 'questions' | 'tracks' | 'form';
+  readonly tag: 'transcript' | 'card' | 'plan' | 'concepts' | 'questions' | 'tracks' | 'previous_points' | 'form';
   readonly body: string;
 }
 

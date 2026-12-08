@@ -1,6 +1,6 @@
 export { inputHash, hex } from './hash.ts';
 export { StageRunner, okOutcome, skipOutcome, insertRuns, type Stage, type StageOutcome, type StageResult, type StageStatus, type RunRecord, type PersistMeta } from './stage.ts';
-export { resolveTask, routeById, callTask, requestFor, runRecord, judgeAttempt, type ResolvedTask, type ResolvedRoute, type TaskOutcome, type Attempt, type Contract } from './tasks.ts';
+export { resolveTask, routeById, callTask, routeGap, schemaMatches, requestFor, runRecord, judgeAttempt, type ResolvedTask, type ResolvedRoute, type TaskOutcome, type Attempt, type Contract } from './tasks.ts';
 export type { PipelineDeps, Transcriber, Transcription, RawSegment, AudioStore } from './ports.ts';
 export { systemContext } from './context.ts';
 export { processCall, deleteAudio, SHORT_CALL_SEGMENTS, DEFAULT_CONTROL_SHARE, type ProcessResult } from './process-call.ts';
@@ -9,6 +9,9 @@ export { submitPointsBatch, collectPointsBatches, BATCH_MAX_ITEMS } from './poin
 export { buildBrief, collectBriefInput, type BuiltBrief } from './brief.ts';
 export { Worker, HANDLERS, errorCode, type JobHandler, type JobOutcome, type WorkerEvent, type WorkerOptions } from './worker.ts';
 export { cardDigest } from './digest.ts';
-export { expandQuestions, toResults, fromResults } from './stages/judge.ts';
+export { expandQuestions, toResults, fromResults, questionsDigest, fallbackAnswers, JUDGE_FALLBACK_SCHEMA } from './stages/judge.ts';
+export { pointsData, toDrafts, previousDigest, POINTS_SCHEMA, POINTS_TASK, type PointsInput, type PreviousPoints } from './stages/points.ts';
+export { COMPREHEND_SCHEMA, COMPREHEND_TASK } from './stages/comprehend.ts';
+export { tracksDigest, POINT_TRACKS, type TrackInfo } from './tracks.ts';
 export { computeReconcile } from './stages/reconcile.ts';
 export { computePlan } from './stages/plan.ts';

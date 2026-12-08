@@ -17,6 +17,7 @@ import {
   reconcile,
   redactSegments,
   renderBrief,
+  resolveFactDate,
   transcriptMetrics,
   type BriefInput,
 } from '../src/index.ts';
@@ -114,11 +115,22 @@ test('분석 만들기: 근거가 실재하고 숫자가 근거에 있는 사실
       { key: 'budget', dtype: 'number' },
       { key: 'area', dtype: 'number' },
     ],
+    callDate: '2026-12-08',
   });
   assert.deepEqual(analysis.facts, [{ key: 'budget', value: 30_000_000, evidence: [{ from_seq: 1, to_seq: 1 }] }]);
   assert.deepEqual(dropped, { no_evidence: 1, number_mismatch: 1, unknown_concept: 1, unknown_fact: 1 });
   assert.deepEqual(analysis.conceptCandidates.map((c) => c.key), ['price_objection']);
   assert.deepEqual(analysis.callbackSlot?.evidence, [{ from_seq: 3, to_seq: 3 }]);
+});
+
+test('날짜 사실: 월·일에 통화 날짜로 연도를 붙이고, 그 날이 근거에 없으면 버린다', () => {
+  const segs = [S(0, 'R', '입주는 언제세요?'), S(1, 'C', '3월 15일이요.')];
+  const base = { ...COMPREHEND, facts: [], commitments: [], callback: null, concepts: [], situation: null };
+  const run = (value: string) =>
+    buildAnalysis({ segments: segs, comprehend: { ...base, facts: [{ key: 'move_date', value, ev: [1] }] }, conceptKeys: new Set(), facts: [{ key: 'move_date', dtype: 'date' }], callDate: '2026-12-08' });
+  assert.deepEqual(run('03-15').analysis.facts, [{ key: 'move_date', value: '2027-03-15', evidence: [{ from_seq: 1, to_seq: 1 }] }]);
+  assert.equal(run('03-16').dropped.number_mismatch, 1);
+  assert.equal(run('내년 봄').dropped.number_mismatch, 1);
 });
 
 test('대조: 관찰은 큰 쪽 확신도, 약한 것은 버림. 확인 카드는 애매한 결정 항목이 먼저, 최대 2장', () => {
@@ -127,6 +139,7 @@ test('대조: 관찰은 큰 쪽 확신도, 약한 것은 버림. 확인 카드�
     comprehend: COMPREHEND,
     conceptKeys: new Set(['price_objection', 'value_frame']),
     facts: [{ key: 'budget', dtype: 'number' }],
+    callDate: '2026-12-08',
   });
   const out = reconcile({
     segments: SEGMENTS,
@@ -221,7 +234,12 @@ const BRIEF: BriefInput = {
   obstacleStats: [{ statId: 's1', conceptKey: 'price_objection', nLeads: 12, rate: 0.25 }],
   tracks: [],
   missed: { judgePassId: 'j1', label: '가격 응대' },
-  points: { id: 'p1', items: [{ title: '비교표 확인', why: '보내기로 함', opener: '비교표 보셨어요?', concept_key: null, evidence: [{ from_seq: 2, to_seq: 2 }] }] },
+  points: {
+    id: 'p1',
+    obstacle: { text: '배우자와 상의가 남음', evidence: [{ from_seq: 4, to_seq: 4 }] },
+    items: [{ title: '비교표 확인', why: '보내기로 함', opener: '비교표 보셨어요?', track: null, evidence: [{ from_seq: 2, to_seq: 2 }] }],
+    avoid: null,
+  },
   controlArm: false,
 };
 
@@ -231,11 +249,25 @@ test('브리프 템플릿: 칸은 출처가 있을 때만, 오래된 사실 표�
   assert.equal(b.cells[1]?.text, '예산: 30000000 · 평수: 32(오래됨)');
   assert.equal(b.cells[2]?.text, '가격 부담(같은 반론 문의 12건, 성사 25%)');
   assert.ok(b.cells.every((c) => c.src.length > 0));
-  assert.equal(b.points.length, 1);
+  assert.equal(b.focus?.points.length, 1);
+  assert.equal(b.focus?.obstacle?.text, '배우자와 상의가 남음');
   assert.equal(b.coaching.missed?.text, '놓친 것: 가격 응대');
-  assert.equal(renderBrief({ ...BRIEF, controlArm: true }).points.length, 0);
+  assert.equal(renderBrief({ ...BRIEF, controlArm: true }).focus, null);
+  // 포인트 없음(빈 판)이면 AI 판단 묶음 자체를 보이지 않는다
+  assert.equal(renderBrief({ ...BRIEF, points: { id: 'p2', obstacle: null, items: [], avoid: null } }).focus, null);
   // 같은 입력이면 같은 브리프(바이트까지)
   assert.equal(canonicalJson(renderBrief(BRIEF)), canonicalJson(renderBrief(structuredClone(BRIEF))));
+});
+
+test('날짜 사실: 모델은 월·일만, 연도는 통화 날짜 31일 전 이후로 처음 오는 날', () => {
+  assert.equal(resolveFactDate('03-15', '2026-12-08'), '2027-03-15');
+  assert.equal(resolveFactDate('11-28', '2026-12-08'), '2026-11-28'); // 막 지난 날은 그해
+  assert.equal(resolveFactDate('11-01', '2026-12-08'), '2027-11-01'); // 31일보다 전이면 다음 해
+  assert.equal(resolveFactDate('01-05', '2026-01-20'), '2026-01-05');
+  assert.equal(resolveFactDate('12-30', '2026-01-20'), '2025-12-30');
+  assert.equal(resolveFactDate('02-30', '2026-12-08'), null);
+  assert.equal(resolveFactDate('2027-03-15', '2026-12-08'), '2027-03-15');
+  assert.equal(resolveFactDate('3월 15일', '2026-12-08'), null);
 });
 
 test('변경 관문: 표본, 비열등(-2%p), 원가 110%, 지연 예산을 코드가 판정한다', () => {

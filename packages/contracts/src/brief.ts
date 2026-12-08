@@ -18,17 +18,31 @@ export const BriefCell = z.object({
 });
 export type BriefCell = z.infer<typeof BriefCell>;
 
+// 짚을 포인트(ai.next_point에서 그대로 옮긴다). track은 연결한 승인 화법(플레이북 항목)이다.
 export const BriefPoint = z.object({
   title: z.string(),
   why: z.string(),
   opener: z.string(),
-  concept_key: z.string().nullable(),
+  track: z.object({ key: z.string(), title: z.string() }).nullable(),
   evidence: z.array(EvidenceRange).min(1),
 });
+export type BriefPoint = z.infer<typeof BriefPoint>;
+
+export const BriefNote = z.object({ text: z.string(), evidence: z.array(EvidenceRange).min(1) });
+export type BriefNote = z.infer<typeof BriefNote>;
+
+// AI 판단 묶음(화면에 AI 판단으로 표시한다). 대조군이거나 포인트를 만들지 않았으면 null.
+export const BriefFocus = z.object({
+  next_point_id: z.string(),
+  obstacle: BriefNote.nullable(),
+  points: z.array(BriefPoint),
+  avoid: BriefNote.nullable(),
+});
+export type BriefFocus = z.infer<typeof BriefFocus>;
 
 export const BriefContent = z.object({
   cells: z.array(BriefCell),
-  points: z.array(BriefPoint),
+  focus: BriefFocus.nullable(),
   coaching: z.object({
     missed: z.object({ text: z.string(), src: z.array(SourceRef).min(1) }).nullable(),
     strength: z.object({ text: z.string(), src: z.array(SourceRef).min(1) }).nullable(),

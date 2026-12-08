@@ -189,6 +189,7 @@ export async function loadHaikuPrecision(_tx: Tx): Promise<Record<string, number
 export interface PlaybookItem {
   readonly key: string;
   readonly title: string;
+  readonly body: string; // 판단 질문의 기준 문구로 쓴다(300자까지)
 }
 
 // 문의의 상품 플레이북(없으면 고객사 공통)의 active 버전 항목. 판단 묶음의 플레이북 틀 질문이 항목마다 한 번 묻는다.
@@ -206,8 +207,10 @@ export async function loadPlaybook(tx: Tx, leadId: string): Promise<{ versionId:
   if (!x) return null;
   const items = Array.isArray(x.sections)
     ? x.sections.flatMap((s: unknown) => {
-        const o = s as { key?: unknown; title?: unknown };
-        return typeof o.key === 'string' && typeof o.title === 'string' ? [{ key: o.key, title: o.title }] : [];
+        const o = s as { key?: unknown; title?: unknown; body?: unknown };
+        if (typeof o.key !== 'string' || typeof o.title !== 'string') return [];
+        const body = typeof o.body === 'string' ? [...o.body.replace(/\s+/g, ' ').trim()].slice(0, 300).join('') : '';
+        return [{ key: o.key, title: o.title, body }];
       })
     : [];
   return { versionId: x.id, items };

@@ -1,26 +1,27 @@
 // 판단 단계 두 개: 관문 B(짧은 통화의 질문 4개)와 전체 훑기(결정 항목 5개 + 개념마다 + 플레이북 항목마다).
 // 판단 모델(Jev)을 먼저 부르고, 실패하면 같은 질문을 대체 과제(Haiku)로 묻는다. 대체도 없거나 거절하면 건너뛴다
 // (대조 단계는 이해 결과만으로 돈다). 결과는 ai.judge_pass 한 줄(묶음 id가 질문 버전과 모델을 외래키로 남긴다).
-import { GateBOutput, ScanOutput, toApiSchema } from '@sales-ai/contracts';
+// 대체 과제는 판단 모델과 똑같이 펼친 질문을 <questions>에 번호로 받는다. 질문 묶음이 바뀌어도 대체 프롬프트는 그대로다.
+import { JudgeFallbackOutput, type GateBOutput, type ScanOutput, toApiSchema } from '@sales-ai/contracts';
 import { toLines } from '@sales-ai/domain';
 import type { JudgeAnswer, JudgeClient, JudgeQuestion, JudgeResult, ModelClient } from '@sales-ai/ai';
 import type { Tx } from '@sales-ai/db';
 import { createHash } from 'node:crypto';
 import type { CallInfo, ConceptInfo, PlaybookItem, QuestionSetInfo } from '../read.ts';
 import { okOutcome, skipOutcome, type RunRecord, type Stage, type StageOutcome } from '../stage.ts';
-import { callTask, type Contract, type ResolvedTask } from '../tasks.ts';
+import { callTask, routeGap, type Contract, type ResolvedTask } from '../tasks.ts';
 import type { Segment } from '@sales-ai/contracts';
 
 export type JudgeKind = 'gate_b' | 'scan';
 
 const SPEC = {
-  gate_b: { taskKey: 'call.gate_b', fallbackTask: 'call.gate_b_fallback', setKey: 'call.gate_b', contract: GateBOutput as Contract<GateBOutput> },
-  scan: { taskKey: 'call.scan', fallbackTask: 'call.scan_fallback', setKey: 'call.scan', contract: ScanOutput as Contract<ScanOutput> },
+  gate_b: { taskKey: 'call.gate_b', fallbackTask: 'call.gate_b_fallback', setKey: 'call.gate_b' },
+  scan: { taskKey: 'call.scan', fallbackTask: 'call.scan_fallback', setKey: 'call.scan' },
 } as const;
 
+export const JUDGE_FALLBACK_SCHEMA = toApiSchema(JudgeFallbackOutput);
 export const judgeSetKey = (k: JudgeKind) => SPEC[k].setKey;
 export const judgeFallbackTask = (k: JudgeKind) => SPEC[k].fallbackTask;
-export const judgeFallbackSchema = (k: JudgeKind) => toApiSchema(k === 'scan' ? ScanOutput : GateBOutput);
 
 export interface JudgeInput {
   readonly call: CallInfo;
@@ -56,13 +57,15 @@ export function expandQuestions(
   concepts: readonly ConceptInfo[],
   playbook: { readonly items: readonly PlaybookItem[] } | null,
 ): JudgeQuestion[] {
-  const fill = (t: string, label: string, description: string) => t.replaceAll('{label}', label).replaceAll('{description}', description);
+  // 설명이 빈 항목은 "이름 — " 꼬리를 남기지 않는다(질문 글이 같아야 Jev 캐시와 입력 해시가 흔들리지 않는다).
+  const fill = (t: string, label: string, description: string) =>
+    t.replaceAll('{label}', label).replaceAll('{description}', description).replace(/\s+[—–-]\s*$/u, '').trim();
   return set.questions.flatMap((q) => {
     if (q.paramKind === 'concept') {
       return concepts.map((c) => ({ key: q.key, version: q.version, param: c.key, text: fill(q.instructions, c.label, c.description) }));
     }
     if (q.paramKind === 'playbook_item') {
-      return (playbook?.items ?? []).map((i) => ({ key: q.key, version: q.version, param: i.key, text: fill(q.instructions, i.title, '') }));
+      return (playbook?.items ?? []).map((i) => ({ key: q.key, version: q.version, param: i.key, text: fill(q.instructions, i.title, i.body) }));
     }
     return [{ key: q.key, version: q.version, param: '', text: q.instructions }];
   });
@@ -123,13 +126,22 @@ function judgeRun(taskKey: string, model: string, r: JudgeResult): RunRecord {
   };
 }
 
-// 대체 과제(Haiku)의 출력을 판단 모델의 답 형태로 바꾼다.
-function fallbackAnswers(kind: JudgeKind, value: ScanOutput | GateBOutput, set: QuestionSetInfo): JudgeAnswer[] {
-  const fixed = value.questions.map((q) => ({ key: q.key, param: '', p: q.p }));
-  if (kind === 'gate_b') return fixed;
-  const template = set.questions.find((q) => q.paramKind === 'concept')?.key;
-  const concepts = template ? (value as ScanOutput).concepts.map((c) => ({ key: template, param: c.key, p: c.p })) : [];
-  return [...fixed, ...concepts];
+// 대체 과제에 보내는 질문 목록: 한 줄에 하나, 1부터 번호. 판단 모델이 받는 지시문과 같은 글이다.
+export function questionsDigest(qs: readonly JudgeQuestion[]): string {
+  return qs.map((q, n) => `${n + 1}. ${q.text.replace(/\s+/g, ' ').trim()}`).join('\n');
+}
+
+// 대체 과제의 답(번호별 확률)을 판단 모델의 답 형태로 바꾼다. 없는 번호와 겹친 번호(뒤의 것)는 버린다.
+export function fallbackAnswers(value: JudgeFallbackOutput, qs: readonly JudgeQuestion[]): JudgeAnswer[] {
+  const seen = new Set<number>();
+  const out: JudgeAnswer[] = [];
+  for (const a of value.answers) {
+    const q = qs[a.q - 1];
+    if (!q || seen.has(a.q)) continue;
+    seen.add(a.q);
+    out.push({ key: q.key, param: q.param, p: a.p });
+  }
+  return out;
 }
 
 const questionsHash = (qs: readonly JudgeQuestion[]) =>
@@ -160,17 +172,19 @@ export function judgeStage(kind: JudgeKind, deps: { judge: JudgeClient; models: 
       if (jr.ok) {
         main = { source: 'jev', model: jr.model, answers: jr.answers, runIndex: 0 };
       } else {
-        const fb = await callTask(deps.models, i.fallback, [{ tag: 'transcript', body: transcript }], '', spec.contract as Contract<ScanOutput | GateBOutput>, {
-          shadows: false,
-        });
+        const data = [
+          { tag: 'transcript' as const, body: transcript },
+          { tag: 'questions' as const, body: questionsDigest(questions) },
+        ];
+        const fb = await callTask(deps.models, i.fallback, data, '', JudgeFallbackOutput as Contract<JudgeFallbackOutput>, { shadows: false });
         runs.push(...fb.runs);
         const p = fb.primary;
-        if (p === null) return skipOutcome(`${kind}:no_fallback_route`, runs);
+        if (p === null) return skipOutcome(`${kind}:fallback_${routeGap(i.fallback)}`, runs);
         if (p.value === null) {
           if (p.retryable) return { status: 'failed', output: null, note: `${kind}:${p.failure}`, retryable: true, runs };
           return { status: p.result.ok ? 'skipped' : 'refused', output: null, note: `${kind}:${p.failure}`, retryable: false, runs };
         }
-        main = { source: 'llm', model: p.result.model ?? p.route.model, answers: fallbackAnswers(kind, p.value, set), runIndex: 1 };
+        main = { source: 'llm', model: p.result.model ?? p.route.model, answers: fallbackAnswers(p.value, questions), runIndex: 1 };
       }
 
       // Jev 그림자 묶음: 주 묶음이 Jev로 답했을 때만 같은 전사본에 한 번 더 묻는다(대체 과제의 그림자는 돌리지 않는다).

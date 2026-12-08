@@ -423,3 +423,78 @@ begin
   exception when check_violation then null;
   end;
 end $$;
+
+-- ---------------------------------------------------------------------------
+-- 7. 등록한 정의는 고치지 않는다: 상태만 바뀌고, 내용 해시는 DB가 계산한다
+-- ---------------------------------------------------------------------------
+do $$
+declare
+  v_hash text;
+begin
+  select content_hash into v_hash from platform.prompt_version where id = 'f2000000-0000-0000-0009-000000000003';
+  if v_hash = 'h3' or v_hash !~ '^[0-9a-f]{64}$' then
+    raise exception '내용 해시를 넣는 쪽이 정함: %', v_hash;
+  end if;
+  -- 같은 내용이면 같은 해시(과제가 달라지면 다른 해시)
+  if v_hash <> encode(sha256(convert_to(jsonb_build_array('test.route', 'fake', 'fake-model-3', '{}'::jsonb, '자리 표시', null::jsonb)::text, 'UTF8')), 'hex') then
+    raise exception '내용 해시의 정의가 바뀜';
+  end if;
+  update platform.prompt_version set status = 'retired' where id = 'f2000000-0000-0000-0009-000000000003';
+  begin
+    update platform.prompt_version set system_prompt = '고친 지시' where id = 'f2000000-0000-0000-0009-000000000003';
+    raise exception '프롬프트 버전의 내용을 고침';
+  exception when check_violation then null;
+  end;
+  begin
+    update platform.prompt_version set params = '{"max_tokens": 9}' where id = 'f2000000-0000-0000-0009-000000000003';
+    raise exception '프롬프트 버전의 설정을 고침';
+  exception when check_violation then null;
+  end;
+  begin
+    update platform.prompt_version set content_hash = 'x' where id = 'f2000000-0000-0000-0009-000000000003';
+    if (select content_hash from platform.prompt_version where id = 'f2000000-0000-0000-0009-000000000003') <> v_hash then
+      raise exception '내용 해시를 손으로 바꿈';
+    end if;
+  end;
+end $$;
+
+insert into platform.question_def (key, version, qtype, instructions, status) values
+  ('test.q', 1, 'noul', 'Did the customer ask a question?', 'draft'),
+  ('test.q2', 1, 'noul', 'Did the rep ask a question?', 'draft');
+insert into platform.question_set (id, key, version, model, status) values
+  ('f2000000-0000-0000-000a-000000000001', 'test.set', 1, 'fake-judge-1', 'draft');
+insert into platform.question_set_member (set_id, question_key, question_version) values
+  ('f2000000-0000-0000-000a-000000000001', 'test.q', 1);
+update platform.question_set set status = 'shadow' where id = 'f2000000-0000-0000-000a-000000000001';
+insert into platform.industry_pack (key, version, title, content) values ('test_pack', 1, '시험 팩', '{"prompt_layer": "가"}');
+do $$
+begin
+  update platform.question_def set status = 'active' where key = 'test.q';
+  begin
+    update platform.question_def set instructions = 'Changed?' where key = 'test.q';
+    raise exception '질문의 문구를 고침';
+  exception when check_violation then null;
+  end;
+  begin
+    update platform.question_set set model = 'fake-judge-2' where id = 'f2000000-0000-0000-000a-000000000001';
+    raise exception '판단 묶음의 모델을 고침';
+  exception when check_violation then null;
+  end;
+  begin
+    delete from platform.question_set_member where set_id = 'f2000000-0000-0000-000a-000000000001';
+    raise exception '초안이 아닌 묶음의 구성원을 뺌';
+  exception when check_violation then null;
+  end;
+  begin
+    insert into platform.question_set_member (set_id, question_key, question_version) values
+      ('f2000000-0000-0000-000a-000000000001', 'test.q2', 1);
+    raise exception '초안이 아닌 묶음에 구성원을 더함';
+  exception when check_violation then null;
+  end;
+  update platform.industry_pack set status = 'active' where key = 'test_pack';
+  begin
+    update platform.industry_pack set content = '{"prompt_layer": "나"}' where key = 'test_pack';
+    raise exception '업종 팩의 내용을 고침';
+  exception when check_violation then null;
+  end;
+end $$;

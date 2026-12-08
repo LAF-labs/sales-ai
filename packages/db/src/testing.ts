@@ -9,19 +9,24 @@ export interface TestEnv {
   readonly dbUrl: string;
   readonly analyticsUrl: string;
   readonly dispatchUrl: string;
+  readonly platformUrl: string;
   readonly adminUrl: string;
   readonly key: ContextKey;
 }
 
 // with_db.sh 밖에서 부르면 null. 시험은 이때 건너뛴다.
 export function testEnv(): TestEnv | null {
-  const { SALES_AI_TEST_DB_URL, SALES_AI_TEST_ANALYTICS_URL, SALES_AI_TEST_DISPATCH_URL, SALES_AI_TEST_ADMIN_URL, SALES_AI_TEST_CTX_KEY } = process.env;
-  if (!SALES_AI_TEST_DB_URL || !SALES_AI_TEST_ANALYTICS_URL || !SALES_AI_TEST_DISPATCH_URL || !SALES_AI_TEST_ADMIN_URL || !SALES_AI_TEST_CTX_KEY) return null;
+  const { SALES_AI_TEST_DB_URL, SALES_AI_TEST_ANALYTICS_URL, SALES_AI_TEST_DISPATCH_URL, SALES_AI_TEST_PLATFORM_URL, SALES_AI_TEST_ADMIN_URL, SALES_AI_TEST_CTX_KEY } =
+    process.env;
+  if (!SALES_AI_TEST_DB_URL || !SALES_AI_TEST_ANALYTICS_URL || !SALES_AI_TEST_DISPATCH_URL || !SALES_AI_TEST_PLATFORM_URL || !SALES_AI_TEST_ADMIN_URL || !SALES_AI_TEST_CTX_KEY) {
+    return null;
+  }
   const [id, hex] = SALES_AI_TEST_CTX_KEY.split(':');
   return {
     dbUrl: SALES_AI_TEST_DB_URL,
     analyticsUrl: SALES_AI_TEST_ANALYTICS_URL,
     dispatchUrl: SALES_AI_TEST_DISPATCH_URL,
+    platformUrl: SALES_AI_TEST_PLATFORM_URL,
     adminUrl: SALES_AI_TEST_ADMIN_URL,
     key: { id: Number(id), secret: Buffer.from(hex ?? '', 'hex') },
   };

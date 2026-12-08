@@ -6,6 +6,7 @@ on:
   pull_request:
     paths:
       - "packages/**"
+      - "prompts/**"
       - "scripts/**"
       - "db/**"
       - "package.json"
@@ -31,6 +32,8 @@ jobs:
         run: npm run typecheck
       - name: 의존 규칙
         run: npm run check:deps
+      - name: 프롬프트 검사
+        run: npm run check:prompts
       - name: 단위 시험
         run: npm test
       - name: PostgreSQL 서버 실행 파일 찾기
