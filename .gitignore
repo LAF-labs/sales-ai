@@ -1,0 +1,12 @@
+.env
+.env.*
+*.pem
+*.key
+node_modules/
+.DS_Store
+# 받은 데이터와 통화 자료는 레포에 두지 않는다
+/data/
+*.wav
+*.m4a
+*.mp3
+*.amr
