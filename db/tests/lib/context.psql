@@ -9,6 +9,7 @@ begin
   if not exists (select 1 from pg_roles where rolname = 't_api')     then create role t_api     login in role app_rw;        end if;
   if not exists (select 1 from pg_roles where rolname = 't_chat')    then create role t_chat    login in role app_analytics; end if;
   if not exists (select 1 from pg_roles where rolname = 't_console') then create role t_console login in role app_platform;  end if;
+  if not exists (select 1 from pg_roles where rolname = 't_dispatch') then create role t_dispatch login in role app_dispatch; end if;
 end $$;
 
 insert into app.context_key (id, secret) values (1, ext.gen_random_bytes(32)) on conflict (id) do nothing;

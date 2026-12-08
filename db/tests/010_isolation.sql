@@ -113,9 +113,6 @@ insert into core.audit_log (tenant_id, actor_kind, action) values
   ('a0000000-0000-0000-0000-000000000001', 'system', 'seed'),
   ('b0000000-0000-0000-0000-000000000001', 'system', 'seed');
 
-insert into core.outbox_event (tenant_id, topic, payload) values
-  ('a0000000-0000-0000-0000-000000000001', 'seed', '{}'),
-  ('b0000000-0000-0000-0000-000000000001', 'seed', '{}');
 
 insert into platform.ai_task (key, description, kind) values
   ('call.extract', '통화 분석', 'generate'), ('call.judge', '통화 판단', 'judge');
@@ -167,10 +164,49 @@ insert into kb.relation_stat (tenant_id, as_of, window_days, metric, n_leads, n_
   ('a0000000-0000-0000-0000-000000000001', current_date, 180, 'won', 2, 2, 0, 0, null, 'none', 0, 0, 0, 2),
   ('b0000000-0000-0000-0000-000000000001', current_date, 180, 'won', 1, 1, 1, 1, null, 'none', 0, 1, 1, 0);
 
-insert into ai.brief (tenant_id, lead_id, round_no, kind, status) values
-  ('a0000000-0000-0000-0000-000000000001', 'a0000000-0000-0000-0000-000000000101', 1, 'full', 'ready'),
-  ('a0000000-0000-0000-0000-000000000001', 'a0000000-0000-0000-0000-000000000102', 1, 'full', 'ready'),
-  ('b0000000-0000-0000-0000-000000000001', 'b0000000-0000-0000-0000-000000000101', 1, 'full', 'ready');
+insert into ai.brief (tenant_id, lead_id, round_no, kind, status, template_version, content, input_hash) values
+  ('a0000000-0000-0000-0000-000000000001', 'a0000000-0000-0000-0000-000000000101', 1, 'first', 'ready', 1, '{"cells": []}', sha256('brief-a1')),
+  ('a0000000-0000-0000-0000-000000000001', 'a0000000-0000-0000-0000-000000000102', 1, 'first', 'ready', 1, '{"cells": []}', sha256('brief-a2')),
+  ('b0000000-0000-0000-0000-000000000001', 'b0000000-0000-0000-0000-000000000101', 1, 'first', 'ready', 1, '{"cells": []}', sha256('brief-b1'));
+
+insert into platform.prompt_version (id, task_key, version, provider, model, system_prompt, content_hash) values
+  ('00000000-0000-0000-0000-00000000f901', 'call.points', 1, 'fake', 'fake-model-1', '자리 표시', 'iso');
+insert into ai.stage_run (tenant_id, id, call_id, stage, stage_version, input_hash, status) values
+  ('a0000000-0000-0000-0000-000000000001', 'a0000000-0000-0000-0000-000000000601', 'a0000000-0000-0000-0000-000000000201', 'points', 1, sha256('s1'), 'ok'),
+  ('a0000000-0000-0000-0000-000000000001', 'a0000000-0000-0000-0000-000000000602', 'a0000000-0000-0000-0000-000000000202', 'points', 1, sha256('s2'), 'ok'),
+  ('b0000000-0000-0000-0000-000000000001', 'b0000000-0000-0000-0000-000000000601', 'b0000000-0000-0000-0000-000000000201', 'points', 1, sha256('s3'), 'ok');
+insert into ai.next_point (tenant_id, lead_id, call_id, transcript_id, for_round, lane, stage_run_id, prompt_version_id, model_version, points) values
+  ('a0000000-0000-0000-0000-000000000001', 'a0000000-0000-0000-0000-000000000101', 'a0000000-0000-0000-0000-000000000201',
+   'a0000000-0000-0000-0000-000000000301', 2, 'batch', 'a0000000-0000-0000-0000-000000000601', '00000000-0000-0000-0000-00000000f901', 'fake-model-1', '[]'),
+  ('a0000000-0000-0000-0000-000000000001', 'a0000000-0000-0000-0000-000000000102', 'a0000000-0000-0000-0000-000000000202',
+   'a0000000-0000-0000-0000-000000000302', 2, 'batch', 'a0000000-0000-0000-0000-000000000602', '00000000-0000-0000-0000-00000000f901', 'fake-model-1', '[]'),
+  ('b0000000-0000-0000-0000-000000000001', 'b0000000-0000-0000-0000-000000000101', 'b0000000-0000-0000-0000-000000000201',
+   'b0000000-0000-0000-0000-000000000301', 2, 'batch', 'b0000000-0000-0000-0000-000000000601', '00000000-0000-0000-0000-00000000f901', 'fake-model-1', '[]');
+-- 그림자 분석(새 프롬프트를 나란히 돌린 결과). 영업사원에게는 보이지 않아야 한다.
+insert into ai.call_analysis (tenant_id, call_id, lead_id, transcript_id, summary, mode, is_current) values
+  ('a0000000-0000-0000-0000-000000000001', 'a0000000-0000-0000-0000-000000000201', 'a0000000-0000-0000-0000-000000000101', 'a0000000-0000-0000-0000-000000000301', 'A1 그림자 요약', 'shadow', false);
+-- 모델 배치 기록: 워커가 쓰고 리더 이상이 본다.
+insert into ai.model_batch (tenant_id, task_key, provider, external_id, items) values
+  ('a0000000-0000-0000-0000-000000000001', 'call.points', 'fake', 'batch_a1', '[{"call_id": "a0000000-0000-0000-0000-000000000201"}]'),
+  ('b0000000-0000-0000-0000-000000000001', 'call.points', 'fake', 'batch_b1', '[{"call_id": "b0000000-0000-0000-0000-000000000201"}]');
+-- 확인 카드는 시스템만 만든다(트리거). 슈퍼유저 세션에도 컨텍스트가 필요하다.
+begin;
+select pg_temp.enter('a0000000-0000-0000-0000-000000000001', null, 'system');
+insert into ai.confirmation_card (tenant_id, call_id, lead_id, rank, kind, item_key, probability, evidence) values
+  ('a0000000-0000-0000-0000-000000000001', 'a0000000-0000-0000-0000-000000000201', 'a0000000-0000-0000-0000-000000000101',
+   1, 'decision', 'callback_requested', 0.6, '[{"from_seq": 0, "to_seq": 0}]'),
+  ('a0000000-0000-0000-0000-000000000001', 'a0000000-0000-0000-0000-000000000202', 'a0000000-0000-0000-0000-000000000102',
+   1, 'decision', 'callback_requested', 0.6, '[{"from_seq": 0, "to_seq": 0}]');
+commit;
+begin;
+select pg_temp.enter('b0000000-0000-0000-0000-000000000001', null, 'system');
+insert into ai.confirmation_card (tenant_id, call_id, lead_id, rank, kind, item_key, probability, evidence) values
+  ('b0000000-0000-0000-0000-000000000001', 'b0000000-0000-0000-0000-000000000201', 'b0000000-0000-0000-0000-000000000101',
+   1, 'decision', 'callback_requested', 0.6, '[{"from_seq": 0, "to_seq": 0}]');
+commit;
+insert into ai.brief_feedback (tenant_id, brief_id, lead_id, membership_id, target, helpful)
+select b.tenant_id, b.id, b.lead_id, l.assigned_membership_id, 'cell:situation', true
+from ai.brief b join core.lead l on l.tenant_id = b.tenant_id and l.id = b.lead_id;
 
 insert into ai.gold_label (tenant_id, question_key, subject_type, subject_id, label, source, split) values
   ('a0000000-0000-0000-0000-000000000001', 'call.outcome', 'call', 'a0000000-0000-0000-0000-000000000201', '"positive"', 'review', 'calibration'),
@@ -329,6 +365,10 @@ begin
   if n <> 2 then raise exception 'A사 리더가 보는 전사본 수가 2가 아님: %', n; end if;
   select count(*) into n from kb.proposal;
   if n <> 1 then raise exception 'A사 리더가 보는 개선안 수가 1이 아님: %', n; end if;
+  select count(*) into n from ai.call_analysis where mode = 'shadow';
+  if n <> 1 then raise exception 'A사 리더가 그림자 분석을 못 봄: %', n; end if;
+  select count(*) into n from ai.model_batch;
+  if n <> 1 then raise exception 'A사 리더가 보는 모델 배치 수가 1이 아님: %', n; end if;
   select count(*) into n from platform.tenant;
   if n <> 1 then raise exception 'API 역할이 다른 고객사의 정보를 봄: %', n; end if;
 end $$;
@@ -456,14 +496,16 @@ begin
   foreach t in array array[
     'core.lead', 'core.contact', 'core.call', 'core.recording_upload', 'core.transcript',
     'core.follow_up', 'core.lead_assignment', 'core.rep_daily_stats',
-    'ai.call_analysis', 'ai.judgment', 'ai.observation', 'ai.brief', 'ai.customer_card']
+    'ai.call_analysis', 'ai.judgment', 'ai.observation', 'ai.brief', 'ai.customer_card',
+    'ai.next_point', 'ai.confirmation_card', 'ai.brief_feedback']
   loop
     execute format('select count(*) from %s', t) into n;
     if n <> 1 then raise exception '영업사원 1이 % 에서 보는 행 수가 1이 아님: %', t, n; end if;
   end loop;
 
   foreach t in array array['kb.proposal', 'kb.experiment', 'ai.run', 'ai.gold_label', 'ai.calibration',
-                           'ai.judge_pass', 'ai.concept_mention', 'ai.chat_session', 'core.audit_log', 'core.outbox_event']
+                           'ai.judge_pass', 'ai.concept_mention', 'ai.chat_session', 'core.audit_log',
+                           'ai.stage_run', 'ai.decision', 'ai.prompt_block', 'ai.model_batch']
   loop
     execute format('select count(*) from %s', t) into n;
     if n <> 0 then raise exception '영업사원이 % 를 볼 수 있음: %', t, n; end if;
@@ -560,7 +602,7 @@ begin
   select count(*) into n from core.lead_source;
   if n <> 1 then raise exception '설정 운영자가 유입 경로를 못 봄'; end if;
   foreach t in array array['core.lead', 'core.contact', 'core.call', 'core.transcript',
-                           'ai.call_analysis', 'ai.brief', 'ai.judgment']
+                           'ai.call_analysis', 'ai.brief', 'ai.judgment', 'ai.next_point', 'ai.confirmation_card']
   loop
     execute format('select count(*) from %s', t) into n;
     if n <> 0 then raise exception '설정 운영자가 % 를 볼 수 있음: %', t, n; end if;

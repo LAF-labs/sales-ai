@@ -252,6 +252,12 @@ create table core.follow_up_policy (
   default_gaps      jsonb not null default '["1 day", "3 days", "7 days"]',
   call_hours        jsonb not null default '{"start": "09:00", "end": "20:00", "days": [1, 2, 3, 4, 5]}',
   auto_close_after  interval not null default interval '45 days',
+  -- 통화 목록(core.rep_worklist)의 규칙
+  min_attempts      int  not null default 3 check (min_attempts between 1 and 10),   -- 이만큼 걸기 전의 문의는 늘 위에
+  retry_gaps        jsonb not null default '["2 hours", "4 hours", "1 day"]'
+                      check (jsonb_typeof(retry_gaps) = 'array' and jsonb_array_length(retry_gaps) between 1 and 10),
+                                                    -- 연속 미연결 n번째 뒤의 재시도 간격(마지막 값이 이후에도 쓰인다)
+  avoid_failed_cell boolean not null default true,  -- 이 문의가 지금 칸(요일×시간대)에서 미연결로 끝난 적이 있으면 뒤로
   active            boolean not null default true,
   created_by        uuid,
   created_at        timestamptz not null default now(),

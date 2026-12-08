@@ -166,7 +166,7 @@ insert into core.transcript (tenant_id, id, call_id, lead_id, stt_provider, stt_
 insert into ai.call_analysis (tenant_id, call_id, lead_id, transcript_id, summary, commitments, callback_slot) values
   ('e0000000-0000-0000-0000-000000000001', 'e0000000-0000-0000-0000-000000000211', 'e0000000-0000-0000-0002-000000000011',
    'e0000000-0000-0000-0000-000000000311', '요약',
-   '[{"what": "주말에 견적서 검토", "slot": {"day": {"kind": "period", "period": "weekend"}, "part": "any", "time": null, "approx": true},
+   '[{"by": "customer", "what": "주말에 견적서 검토", "slot": {"day": {"kind": "period", "period": "weekend"}, "part": "any", "time": null, "approx": true},
       "evidence": [{"from_seq": 20, "to_seq": 21}]}]',
    '{"slot": {"day": {"kind": "weekday", "weekday": 4, "week": "this"}, "part": "afternoon", "time": {"hour": 3, "minute": 0}, "approx": true},
      "evidence": [{"from_seq": 25, "to_seq": 26}]}');
@@ -207,8 +207,10 @@ rollback;
 -- 오늘의 통화 목록(영업사원 1, 지금 14:00).
 --   1단: 시각이 된 확정 재통화(문의 2가 13:00, 문의 1이 13:30)
 --   2단: 기한 5분 안의 새 문의(문의 3)
---   3단: 나머지(우선순위 순: 문의 6 0.9, 10 0.1, 그다음 우선순위 없음 4, 11 접수 순)
---   빠짐: 내일 확정된 재통화가 있는 5, 연락 거부 7, 성사 8, 다른 담당 9
+--   3단: 나머지(기대값 순: 문의 6 우선순위 0.9, 그다음 성사 점수가 없는 4)
+--   빠짐: 내일 확정된 재통화가 있는 5, 연락 거부 7, 성사 8, 다른 담당 9,
+--         방금(13:50~14:00) 통화해 최소 간격 2시간이 지나지 않은 10, 11
+--   새 목록 규칙(최소 시도, 실패한 칸, 기대값, 재시도 간격)의 자세한 시험은 090_call_list.sql
 begin;
 set local role t_api;
 select pg_temp.enter('e0000000-0000-0000-0000-000000000001', 'e0000000-0000-0000-0000-0000000000a1', 'rep');
@@ -217,7 +219,7 @@ declare got text;
 begin
   select string_agg(format('%s:%s', tier, right(lead_id::text, 2)), ' ' order by seq) into got
   from core.rep_worklist(null, '2026-12-08 14:00+09');
-  if got is distinct from '1:02 1:01 2:03 3:06 3:10 3:11 3:04' then
+  if got is distinct from '1:02 1:01 2:03 3:06 3:04' then
     raise exception '오늘의 통화 목록이 틀림: %', got;
   end if;
 end $$;

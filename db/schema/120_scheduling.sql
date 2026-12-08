@@ -21,6 +21,13 @@ language sql immutable parallel safe as $$
          coalesce((select array_agg(core.jsonb_int(d)) from jsonb_array_elements(p_call_hours -> 'days') d), '{1,2,3,4,5}')
 $$;
 
+-- 요일 × 시간대 칸(0~83). 고객사 시간대의 (요일 - 1) × 12 + 시 / 2. 연결률 통계와 통화 목록이 같은 칸을 쓴다.
+create or replace function core.time_cell(p_at timestamptz, p_tz text) returns smallint
+language sql stable parallel safe as $$
+  select ((extract(isodow from p_at at time zone p_tz)::int - 1) * 12
+          + extract(hour from p_at at time zone p_tz)::int / 2)::smallint
+$$;
+
 -- 슬롯 하나를 구간으로 바꾼다. 항상 한 행을 돌려준다.
 --   p_ref         고객이 말한 통화의 끝 시각(상대 표현의 기준)
 --   window        [window_from, window_to). 풀 수 없으면 둘 다 null
@@ -407,58 +414,6 @@ language sql stable as $$
   limit 1
 $$;
 
--- 오늘의 통화 목록. 단은 고정이고, 3단의 정렬만 예측 영역(기대값)이 바꾼다.
---   1  확정된 재통화 중 시각이 됐거나 지난 것    확정 시각 순
---   2  첫 통화 전이고 접수 뒤 기한(settings.worklist.new_lead_sla, 기본 5분) 안인 새 문의   접수 시각 순
---   3  나머지 진행 중인 문의                       priority_score 높은 순(기대값이 들어올 자리)
--- 시각이 아직 안 된 확정 재통화가 있는 문의는 목록에 넣지 않는다(그 시각에 1단으로 올라온다). 연락 거부 연락처는 뺀다.
--- 영업사원 화면의 조회이므로 담당자 조건을 반드시 건다(색인 lead_rep_worklist, db/bench의 계획 검사).
-create or replace function core.rep_worklist(p_membership_id uuid default null, p_now timestamptz default now())
-returns table (seq bigint, tier smallint, lead_id uuid, follow_up_id uuid, due_at timestamptz, priority real)
-language sql stable as $$
-  with
-  me as (
-    select app.tenant_id() as tenant_id, coalesce(p_membership_id, app.membership_id()) as membership_id,
-           coalesce((t.settings #>> '{worklist,new_lead_sla}')::interval, interval '5 minutes') as sla
-    from platform.tenant t where t.id = app.tenant_id()
-  ),
-  open_leads as (
-    select l.id, l.status, l.received_at, l.first_call_at, l.priority_score, l.next_action_at
-    from core.lead l
-    join me on l.tenant_id = me.tenant_id and l.assigned_membership_id = me.membership_id
-    join core.contact c on c.tenant_id = l.tenant_id and c.id = l.contact_id
-    where l.status in ('assigned', 'in_progress') and not c.do_not_call
-  ),
-  sched as (
-    select f.lead_id, f.id, f.scheduled_at
-    from core.follow_up f
-    join open_leads o on o.id = f.lead_id
-    where f.tenant_id = (select tenant_id from me) and f.status = 'scheduled'
-  ),
-  due as (
-    select distinct on (s.lead_id) s.lead_id, s.id, s.scheduled_at
-    from sched s where s.scheduled_at <= p_now
-    order by s.lead_id, s.scheduled_at
-  ),
-  items as (
-    select 1::smallint as tier, d.lead_id, d.id as follow_up_id, d.scheduled_at as due_at, o.priority_score as priority,
-           d.scheduled_at as k1, null::real as k2, o.received_at as k3
-    from due d join open_leads o on o.id = d.lead_id
-    union all
-    select 2, o.id, null, o.received_at + me.sla, o.priority_score, o.received_at, null, o.received_at
-    from open_leads o cross join me
-    where o.status = 'assigned' and o.first_call_at is null and o.received_at >= p_now - me.sla
-      and not exists (select 1 from due d where d.lead_id = o.id)
-    union all
-    select 3, o.id, null, o.next_action_at, o.priority_score, null, o.priority_score, o.received_at
-    from open_leads o cross join me
-    where not exists (select 1 from sched s where s.lead_id = o.id)
-      and not (o.status = 'assigned' and o.first_call_at is null and o.received_at >= p_now - me.sla)
-  )
-  select row_number() over (order by tier, k1 nulls last, k2 desc nulls last, k3, lead_id) as seq,
-         tier, lead_id, follow_up_id, due_at, priority
-  from items
-  order by seq
-$$;
+-- 오늘의 통화 목록(core.rep_worklist)은 연결률 스냅숏(core.connect_stat)을 읽으므로 170_call_list.sql에 있다.
 
 reset role;

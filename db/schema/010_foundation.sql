@@ -14,6 +14,8 @@ create extension if not exists pg_trgm with schema ext;
 --   app_analytics : 관리자 AI 채팅이 만든 SQL을 실행하는 역할. analytics 뷰 읽기 전용.
 --   app_platform  : 운영 콘솔과 로그인 처리용. platform 스키마만 다루고 고객사 업무 데이터에는 권한이 없다.
 --   app_maint     : 고객사를 가로지르는 유지보수 전용(BYPASSRLS). 사람이 승인한 작업에만 사용.
+--   app_dispatch  : 워커의 디스패처. 작업 큐(platform.job)의 함수만 실행한다. 테이블 권한이 없고 고객사 데이터를 보지 않는다.
+--   app_aggregate : 업종 집계 초기값 함수의 소유자(BYPASSRLS). 로그인하지 않고 그 함수 하나에만 쓴다(ADR 0006).
 -- 로그인 계정은 인프라에서 만들고 위 역할을 부여한다.
 -- ---------------------------------------------------------------------------
 do $$
@@ -32,6 +34,12 @@ begin
   end if;
   if not exists (select 1 from pg_roles where rolname = 'app_maint') then
     create role app_maint nologin bypassrls;
+  end if;
+  if not exists (select 1 from pg_roles where rolname = 'app_dispatch') then
+    create role app_dispatch nologin;
+  end if;
+  if not exists (select 1 from pg_roles where rolname = 'app_aggregate') then
+    create role app_aggregate nologin bypassrls;
   end if;
 end $$;
 

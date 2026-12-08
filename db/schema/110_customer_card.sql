@@ -17,12 +17,15 @@
 -- 다음 행동(확정된 재통화)은 카드에 넣지 않는다. 통화와 무관하게 바뀌므로 읽을 때 core.follow_up에서 붙인다.
 -- 언제 다시 만드는가
 --   통화 처리 워커가 통화 하나의 분석과 판단을 마친 뒤, 수신 처리가 문의를 만든 뒤 ai.rebuild_customer_card를 부른다.
---   사람이 카드 사실을 고치면 아래 트리거가 아웃박스에 customer_card.rebuild를 넣고 워커가 다시 만든다
+--   사람이 카드 사실을 고치면 아래 트리거가 작업 큐(platform.job)에 customer_card.rebuild를 넣고 워커가 다시 만든다
 --   (카드 쓰기는 시스템만 하므로 영업사원의 거래 안에서는 만들지 않는다).
 
 set role app_owner;
 
-create or replace function ai.build_customer_card(p_contact_id uuid) returns jsonb
+-- p_before를 주면 그 시각 전의 원천만 쓴다(그 시각 이후의 통화, 문의, 사람 수정은 뺀다).
+-- 통화를 읽을 때는 그 통화가 시작되기 전의 카드를 넣는다: 이 통화의 결과가 카드에 들어간 뒤 다시 돌려도
+-- 입력이 같아 모델을 다시 부르지 않고, 나중 통화의 내용이 앞 통화의 해석에 섞이지 않는다.
+create or replace function ai.build_customer_card(p_contact_id uuid, p_before timestamptz default null) returns jsonb
 language sql stable as $$
 with
 contact as (
@@ -34,6 +37,7 @@ leads as (
   select l.id, l.received_at, l.status, l.closed_at, l.attributes, l.outcome_reason_id,
          row_number() over (order by l.received_at desc, l.id desc) as rn
   from core.lead l join contact c on l.tenant_id = c.tenant_id and l.contact_id = c.id
+  where p_before is null or l.received_at < p_before
 ),
 cur as (select id from leads where rn = 1),
 defs as (
@@ -55,7 +59,7 @@ obs as (
          core.normalize_field_value(d.dtype, d.options, f -> 'value')
   from leads l
   join ai.call_analysis a on a.tenant_id = (select tenant_id from contact) and a.lead_id = l.id and a.is_current
-  join core.call k on k.tenant_id = a.tenant_id and k.id = a.call_id
+  join core.call k on k.tenant_id = a.tenant_id and k.id = a.call_id and (p_before is null or k.started_at < p_before)
   cross join lateral jsonb_array_elements(a.facts) f
   join defs d on d.key = f ->> 'key'
   union all
@@ -64,6 +68,7 @@ obs as (
   from ai.correction r
   join contact c on r.tenant_id = c.tenant_id and r.target_type = 'card_fact' and r.target_id = c.id
   join defs d on d.key = r.field
+  where p_before is null or r.created_at < p_before
 ),
 scoped as (
   -- 연락처 범위 항목은 항목 하나가 한 칸, 문의 범위 항목은 (항목, 문의)가 한 칸이다.
@@ -116,7 +121,7 @@ concept_obs as (
   join ai.observation o on o.tenant_id = (select tenant_id from contact) and o.lead_id = l.id and o.is_current
   join kb.concept c on c.tenant_id = o.tenant_id and c.id = o.concept_id
   join core.call k on k.tenant_id = o.tenant_id and k.id = o.call_id
-  where c.status <> 'retired'
+  where c.status <> 'retired' and (p_before is null or k.started_at < p_before)
 ),
 objections as (
   select jsonb_agg(jsonb_build_object('key', key, 'last_at', last_at, 'calls', calls, 'current_lead', cur_lead)
@@ -141,13 +146,14 @@ tracks as (
   ) x
 ),
 commitments as (
-  select jsonb_agg(jsonb_build_object('what', what, 'slot', slot, 'call_id', call_id, 'at', at) order by at desc, ord) as j
+  select jsonb_agg(jsonb_build_object('by', by, 'what', what, 'slot', slot, 'call_id', call_id, 'at', at) order by at desc, ord) as j
   from (
-    select e ->> 'what' as what, e -> 'slot' as slot, a.call_id, k.started_at as at, t.ord
+    select e ->> 'by' as by, e ->> 'what' as what, e -> 'slot' as slot, a.call_id, k.started_at as at, t.ord
     from ai.call_analysis a
     join core.call k on k.tenant_id = a.tenant_id and k.id = a.call_id
     cross join lateral jsonb_array_elements(a.commitments) with ordinality t(e, ord)
     where a.tenant_id = (select tenant_id from contact) and a.lead_id = (select id from cur) and a.is_current
+      and (p_before is null or k.started_at < p_before)
     order by k.started_at desc, t.ord
     limit 5
   ) x
@@ -202,13 +208,13 @@ begin
   return found;
 end $$;
 
--- 사람이 카드 사실을 고치면 다시 만들라는 사건을 남긴다. 사건에는 식별자만 담는다.
+-- 사람이 카드 사실을 고치면 다시 만들기를 작업 큐에 넣는다. 큐에는 식별자만 들어간다.
+-- 행은 이미 RLS를 통과했으므로(tenant_id = 컨텍스트의 고객사) 그 tenant_id로 넣는다.
 create or replace function ai.correction_card_dirty() returns trigger
-language plpgsql as $$
+language plpgsql security definer set search_path = pg_catalog, ai, platform as $$
 begin
   if new.target_type = 'card_fact' then
-    insert into core.outbox_event (tenant_id, topic, payload)
-    values (new.tenant_id, 'customer_card.rebuild', jsonb_build_object('contact_id', new.target_id));
+    perform platform.enqueue_job_for(new.tenant_id, 'customer_card.rebuild', 'contact', new.target_id, now());
   end if;
   return null;
 end $$;
@@ -216,3 +222,6 @@ create trigger correction_card_dirty after insert on ai.correction
   for each row execute function ai.correction_card_dirty();
 
 reset role;
+
+-- 트리거 함수는 실행 권한 없이도 트리거로 돈다. 직접 부를 수 없게 닫는다.
+revoke execute on function ai.correction_card_dirty() from public;

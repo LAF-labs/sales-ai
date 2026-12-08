@@ -2,7 +2,7 @@
 //   1. 워크스페이스 패키지는 아래 LAYERS가 허락한 패키지만 import하고, package.json에 적어야 한다.
 //   2. DB 드라이버(pg)는 packages/db만, AI 사업자 SDK는 packages/ai만 import한다.
 //   3. packages/domain은 순수하다: node 내장 모듈, 시계, 난수를 쓰지 않는다(값은 인자로 받는다).
-//   4. 시험 도우미(@sales-ai/db/testing)는 시험 파일만 import한다.
+//   4. 시험 도우미(@sales-ai/db/testing)와 가짜 모델(@sales-ai/ai/fake)은 시험 파일만 import한다.
 // 사용: node scripts/check-deps.mjs   (어기면 목록을 찍고 종료 코드 1)
 
 import { readdirSync, readFileSync, statSync, existsSync } from 'node:fs';
@@ -27,6 +27,7 @@ const EXTERNAL_OWNERS = [
   { test: (m) => m === 'pg' || m.startsWith('pg/'), owners: ['db'], why: 'DB 드라이버는 packages/db만 쓴다' },
   { test: (m) => m.startsWith('@anthropic-ai/'), owners: ['ai'], why: 'AI 사업자 SDK는 packages/ai만 쓴다' },
   { test: (m) => m === 'libpg-query', owners: ['analytics-gate'], why: 'SQL 파서는 관문만 쓴다' },
+  { test: (m) => m === 'zod' || m.startsWith('zod/'), owners: ['contracts'], why: '스키마는 packages/contracts 한 곳에서 만든다' },
 ];
 
 // 순수 영역에서 쓰면 안 되는 것(글자 검사). 주석은 지우고 본다.
@@ -70,14 +71,14 @@ for (const pkg of packages) {
       if (spec.startsWith('.')) {
         // 다른 패키지의 내부 파일로 상대 경로를 타고 들어가지 않는다.
         if (spec.includes('../../')) problems.push(`${rel}: 패키지 밖 상대 경로 import '${spec}'`);
-        if (!isTest && /(^|\/)testing(\.ts)?$/.test(spec)) problems.push(`${rel}: 시험 도우미를 운영 코드에서 import '${spec}'`);
+        if (!isTest && /(^|\/)(testing|fake)(\.ts)?$/.test(spec)) problems.push(`${rel}: 시험 도우미를 운영 코드에서 import '${spec}'`);
         continue;
       }
       if (spec.startsWith('@sales-ai/')) {
         const [, name, sub] = spec.match(/^@sales-ai\/([^/]+)(?:\/(.+))?$/) ?? [];
         if (!allowed.has(name) && name !== pkg) problems.push(`${rel}: '${spec}' (${pkg}은 ${[...allowed].join(', ') || '아무것도'}만 import)`);
         if (!declared.has(`@sales-ai/${name}`)) problems.push(`${rel}: '${spec}'를 package.json에 적지 않음`);
-        if (sub === 'testing' && !isTest) problems.push(`${rel}: 시험 도우미를 운영 코드에서 import '${spec}'`);
+        if ((sub === 'testing' || sub === 'fake') && !isTest) problems.push(`${rel}: 시험 도우미를 운영 코드에서 import '${spec}'`);
         continue;
       }
       const base = spec.startsWith('@') ? spec.split('/').slice(0, 2).join('/') : spec.split('/')[0];

@@ -334,18 +334,7 @@ create table core.audit_log (
 create table core.audit_log_default partition of core.audit_log default;
 create index audit_log_by_entity on core.audit_log (tenant_id, entity, entity_id, created_at desc);
 
--- 다른 시스템으로 내보낼 이벤트(트랜잭션 아웃박스).
-create table core.outbox_event (
-  tenant_id     uuid not null references platform.tenant (id),
-  id            uuid not null default app.uuid_v7(),
-  topic         text not null,             -- 예: call.uploaded, transcript.ready, lead.assigned
-  payload       jsonb not null,            -- 식별자만 담는다. 내용은 담지 않는다.
-  created_at    timestamptz not null default now(),
-  published_at  timestamptz,
-  primary key (id),
-  unique (tenant_id, id)
-);
-create index outbox_unpublished on core.outbox_event (created_at) where published_at is null;
+-- 일감은 작업 큐(platform.job, 025_jobs.sql)에 넣는다. 결과 저장과 다음 일 넣기가 한 거래에 들어간다.
 
 -- ---------------------------------------------------------------------------
 -- 권한
@@ -391,6 +380,5 @@ create policy tenant_select on core.audit_log for select
 grant select, insert on core.audit_log to app_rw;
 
 -- 아웃박스: 누구나 추가, 발행은 워커만.
-call app.rls('core.outbox_event', '(select app.is_system())', 'true');
 
 reset role;

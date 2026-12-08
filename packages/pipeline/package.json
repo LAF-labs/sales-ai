@@ -1,0 +1,14 @@
+{
+  "name": "@sales-ai/pipeline",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@sales-ai/contracts": "*",
+    "@sales-ai/domain": "*",
+    "@sales-ai/db": "*",
+    "@sales-ai/ai": "*"
+  }
+}

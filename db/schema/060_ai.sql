@@ -18,9 +18,16 @@ create table ai.run (
   subject_id         uuid,
   status             text not null check (status in ('ok', 'error', 'refused', 'timeout', 'skipped')),
   error_code         text,
-  input_tokens       int,
-  output_tokens      int,
-  cached_tokens      int,
+  lane               text check (lane in ('active', 'canary', 'shadow')),
+  stage_run_id       uuid,                     -- 파이프라인 단계에서 부른 것이면 그 단계 실행
+  effort             text,                     -- 경로에 고정한 effort
+  stop_reason        text,                     -- end_turn, max_tokens, refusal 등
+  refusal_category   text,                     -- 거절이면 그 범주(stop_details.category)
+  input_tokens       int,                      -- 캐시 밖의 입력
+  output_tokens      int,                      -- 생각 토큰 포함
+  cache_read_tokens  int,
+  cache_write_5m_tokens int,
+  cache_write_1h_tokens int,
   audio_seconds      int,
   cost_usd           numeric(12, 6),
   latency_ms         int,
@@ -48,8 +55,12 @@ $$;
 -- 통화 분석: 요약과 추출한 사실. 생성형 모델이 만든다.
 --   facts          [{key, value, evidence}]. key는 고객사의 닫힌 사실 목록(core.custom_field_def.extract_from_calls)에 있어야 하고,
 --                  value는 그 항목의 형식에 맞아야 하며, evidence는 전사본에 있는 구간이어야 한다. 아니면 버리고 drop_counts에 센다.
---   commitments    [{what, slot, evidence}]. 고객이나 영업사원이 하기로 한 일. slot은 그 일의 때(정규화 슬롯, 없으면 null).
+--   commitments    [{by, what, slot, evidence}]. by는 rep(우리가 한 약속) 또는 customer. slot은 그 일의 때(정규화 슬롯, 없으면 null).
 --   callback_slot  고객이 말한 재연락 희망 시점(정규화 슬롯)과 근거. 날짜는 코드가 계산한다(core.resolve_slot).
+--   situation      {text, evidence}. 지금 상황 한 줄(브리프 1칸). 80자에서 자른다.
+--   strength       {text, evidence}. 영업사원이 잘한 것 한 줄(코칭). 없으면 null.
+--   concept_candidates [{key, evidence}]. 이해 단계가 본 개념. 대조 단계가 전체 훑기와 합쳐 관찰을 만들고,
+--                  사람의 수정과 비교해 개념별 정밀도를 보정하는 재료가 된다. key는 쓰는(active, dormant) 개념이어야 한다.
 create table ai.call_analysis (
   tenant_id          uuid not null references platform.tenant (id),
   id                 uuid not null default app.uuid_v7(),
@@ -57,6 +68,8 @@ create table ai.call_analysis (
   lead_id            uuid not null,
   transcript_id      uuid not null,
   is_current         boolean not null default true,
+  -- active: 화면, 카드, 일정이 읽는다. shadow: 경로표의 그림자 차선이 낸 것. 비교와 보정에만 쓰고 현재 분석이 될 수 없다.
+  mode               text not null default 'active' check (mode in ('active', 'shadow')),
   prompt_version_id  uuid references platform.prompt_version (id),
   run_id             uuid,
   summary            text not null,              -- 상담 요약(핵심만)
@@ -64,7 +77,10 @@ create table ai.call_analysis (
   customer_questions jsonb not null default '[]',
   commitments        jsonb not null default '[]' check (jsonb_typeof(commitments) = 'array'),
   callback_slot      jsonb,                      -- {slot, evidence}
-  drop_counts        jsonb not null default '{}',-- 버린 항목 수: unknown_key, invalid_value, no_evidence, invalid_slot
+  situation          jsonb,                      -- {text, evidence}
+  strength           jsonb,                      -- {text, evidence}
+  concept_candidates jsonb not null default '[]' check (jsonb_typeof(concept_candidates) = 'array'),
+  drop_counts        jsonb not null default '{}',-- 버린 항목 수: unknown_key, invalid_value, no_evidence, invalid_slot(트리거), code(파이프라인)
   edited_by          uuid,                       -- 영업사원이 요약을 고친 경우
   edited_at          timestamptz,
   created_at         timestamptz not null default now(),
@@ -73,7 +89,8 @@ create table ai.call_analysis (
   foreign key (tenant_id, call_id)       references core.call (tenant_id, id),
   foreign key (tenant_id, lead_id)       references core.lead (tenant_id, id),
   foreign key (tenant_id, transcript_id) references core.transcript (tenant_id, id),
-  foreign key (tenant_id, edited_by)     references core.membership (tenant_id, id)
+  foreign key (tenant_id, edited_by)     references core.membership (tenant_id, id),
+  check (mode = 'active' or not is_current)
 );
 create unique index call_analysis_one_current on ai.call_analysis (tenant_id, call_id) where is_current;
 create index call_analysis_by_lead on ai.call_analysis (tenant_id, lead_id);
@@ -94,6 +111,7 @@ declare
   v_value    jsonb;
   v_ev       jsonb;
   v_seen     text[] := '{}';
+  v_cands    jsonb := '[]';
 begin
   select t.segment_count into v_segments
   from core.transcript t where t.tenant_id = new.tenant_id and t.id = new.transcript_id;
@@ -128,11 +146,16 @@ begin
       v_noev := v_noev + 1;
       continue;
     end if;
+    if coalesce(v_item ->> 'by', '') not in ('rep', 'customer') then
+      v_invalid := v_invalid + 1;
+      continue;
+    end if;
     if coalesce(jsonb_typeof(v_item -> 'slot'), 'null') <> 'null' and not core.slot_is_valid(v_item -> 'slot') then
       v_badslot := v_badslot + 1;
       continue;
     end if;
     v_commits := v_commits || jsonb_build_array(jsonb_build_object(
+      'by', v_item ->> 'by',
       'what', left(btrim(v_item ->> 'what'), 200),
       'slot', coalesce(v_item -> 'slot', 'null'::jsonb),
       'evidence', v_ev));
@@ -152,15 +175,55 @@ begin
     end if;
   end if;
 
+  -- 한 줄짜리 글(상황, 잘한 것): 근거가 없으면 버린다.
+  if new.situation is not null then
+    v_ev := ai.normalize_evidence(new.situation -> 'evidence', v_segments);
+    if v_ev is null or coalesce(btrim(new.situation ->> 'text'), '') = '' then
+      v_noev := v_noev + 1;
+      new.situation := null;
+    else
+      new.situation := jsonb_build_object('text', left(btrim(new.situation ->> 'text'), 80), 'evidence', v_ev);
+    end if;
+  end if;
+  if new.strength is not null then
+    v_ev := ai.normalize_evidence(new.strength -> 'evidence', v_segments);
+    if v_ev is null or coalesce(btrim(new.strength ->> 'text'), '') = '' then
+      v_noev := v_noev + 1;
+      new.strength := null;
+    else
+      new.strength := jsonb_build_object('text', left(btrim(new.strength ->> 'text'), 80), 'evidence', v_ev);
+    end if;
+  end if;
+
+  v_seen := '{}';
+  for v_item in select e from jsonb_array_elements(new.concept_candidates) e loop
+    if not exists (select 1 from kb.concept c
+                   where c.tenant_id = new.tenant_id and c.key = v_item ->> 'key' and c.status in ('active', 'dormant'))
+       or (v_item ->> 'key') = any (v_seen) then
+      v_unknown := v_unknown + 1;
+      continue;
+    end if;
+    v_ev := ai.normalize_evidence(v_item -> 'evidence', v_segments);
+    if v_ev is null then
+      v_noev := v_noev + 1;
+      continue;
+    end if;
+    v_seen := v_seen || (v_item ->> 'key');
+    v_cands := v_cands || jsonb_build_array(jsonb_build_object('key', v_item ->> 'key', 'evidence', v_ev));
+  end loop;
+  new.concept_candidates := coalesce((select jsonb_agg(e order by e ->> 'key') from jsonb_array_elements(v_cands) e), '[]');
+
+  -- 코드(파이프라인의 대조)가 먼저 버린 수는 code 아래에 두고 지키며, 이 트리거가 버린 수를 그 옆에 둔다.
   new.drop_counts := jsonb_strip_nulls(jsonb_build_object(
     'unknown_key',   nullif(v_unknown, 0),
     'invalid_value', nullif(v_invalid, 0),
     'no_evidence',   nullif(v_noev, 0),
-    'invalid_slot',  nullif(v_badslot, 0)));
+    'invalid_slot',  nullif(v_badslot, 0),
+    'code',          case when jsonb_typeof(new.drop_counts -> 'code') = 'object' then new.drop_counts -> 'code' end));
   return new;
 end $$;
 create trigger call_analysis_normalize
-  before insert or update of facts, commitments, callback_slot on ai.call_analysis
+  before insert or update of facts, commitments, callback_slot, situation, strength, concept_candidates on ai.call_analysis
   for each row execute function ai.call_analysis_normalize();
 
 -- 통화 판단 문서: Jev 요청 한 건(판단 묶음 하나)의 답 전체. 통화 한 건에 고정 질문과 개념별 틀 질문을 한꺼번에 던진다.
@@ -178,6 +241,8 @@ create table ai.judge_pass (
   question_set_id  uuid not null references platform.question_set (id),
   mode             text not null default 'active' check (mode in ('active', 'shadow')),
   model_version    text not null,                -- 응답이 알려 준 실제 모델 버전
+  -- jev: 판단 모델이 답했다. llm: 판단 모델이 실패해 같은 질문을 생성형 모델(대체 과제 call.*_fallback)이 답했다.
+  source           text not null default 'jev' check (source in ('jev', 'llm')),
   results          jsonb not null check (jsonb_typeof(results) = 'object'),
   run_id           uuid,
   is_current       boolean not null default true,
@@ -307,32 +372,7 @@ create table ai.customer_card (
   foreign key (tenant_id, contact_id) references core.contact (tenant_id, id)
 );
 
--- 브리프: 통화 전에 영업사원이 보는 자료.
-create table ai.brief (
-  tenant_id            uuid not null references platform.tenant (id),
-  id                   uuid not null default app.uuid_v7(),
-  lead_id              uuid not null,
-  round_no             int  not null,            -- 몇 차 통화를 위한 브리프인지
-  kind                 text not null check (kind in ('quick', 'full')),
-  status               text not null default 'generating' check (status in (
-                         'generating', 'ready', 'blocked', 'stale', 'failed')),
-  content              jsonb not null default '{}',  -- 고객 요약, 예상 관심사, 응대 제안, 예상 거절과 대응, 통화 목표
-  sources              jsonb not null default '{}',  -- 쓴 근거: 교훈 id, 플레이북 구간, 유사 문의 통계
-  playbook_version_id  uuid,
-  prompt_version_id    uuid references platform.prompt_version (id),
-  run_id               uuid,
-  guard                jsonb not null default '{}',  -- 출력 점검 결과(근거 일치, 금지 표현, 개인정보)
-  is_current           boolean not null default true,
-  viewed_at            timestamptz,
-  rep_rating           smallint check (rep_rating between 1 and 5),
-  rep_feedback         text,
-  created_at           timestamptz not null default now(),
-  primary key (id),
-  unique (tenant_id, id),
-  foreign key (tenant_id, lead_id)             references core.lead (tenant_id, id),
-  foreign key (tenant_id, playbook_version_id) references kb.playbook_version (tenant_id, id)
-);
-create unique index brief_one_current on ai.brief (tenant_id, lead_id, round_no, kind) where is_current;
+-- 브리프(ai.brief)는 결정 기록과 짚을 포인트를 가리키므로 150_brief_points.sql에 있다.
 
 -- 사람의 수정. AI 결과를 사람이 고치면 여기에 남고, 정답 라벨의 재료가 된다.
 create table ai.correction (
@@ -438,7 +478,10 @@ create policy tenant_select on ai.run for select
 grant select, insert on ai.run to app_rw;
 
 -- 문의에 딸린 AI 결과: 보이는 문의의 것만 읽는다. 쓰기는 워커, 일부는 사람의 수정.
-call app.rls_by_lead('ai.call_analysis', '(select app.is_system()) or {visible}');
+-- 통화 분석: 보이는 문의의 active 분석을 읽는다(그림자는 리더 이상). 영업사원은 보이는 문의의 요약을 고칠 수 있다.
+call app.rls('ai.call_analysis',
+  '(select app.sees_all_content()) or ({t}.mode = ''active'' and exists (select 1 from core.lead l where l.tenant_id = {t}.tenant_id and l.id = {t}.lead_id))',
+  '(select app.is_system()) or exists (select 1 from core.lead l where l.tenant_id = {t}.tenant_id and l.id = {t}.lead_id)');
 
 call app.rls_by_lead('ai.judgment', '(select app.is_system()) or ({t}.decided_by = ''human'' and {visible})');
 
@@ -456,8 +499,6 @@ call app.rls('ai.concept_mention',
 
 -- 고객 카드: 보이는 문의가 하나라도 있는 연락처의 카드를 읽는다. 쓰기는 워커만(원천에서 다시 계산).
 call app.rls_by_contact('ai.customer_card', '(select app.is_system())');
-
-call app.rls_by_lead('ai.brief', '(select app.is_system()) or {visible}');
 
 -- 사람의 수정: 본인이 고친 것은 본인이 본다. 영업사원은 보이는 문의에 대해서만 고칠 수 있고,
 -- 카드 사실은 그 문의의 연락처에 대해서만 고칠 수 있다(다른 연락처의 카드를 오염시키지 못한다).

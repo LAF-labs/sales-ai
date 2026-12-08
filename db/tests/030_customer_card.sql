@@ -79,9 +79,9 @@ insert into ai.call_analysis (tenant_id, id, call_id, lead_id, transcript_id, su
      {"key": "timing", "value": "soon", "evidence": [{"from_seq": 3, "to_seq": 3}]},
      {"key": "current_vendor", "value": "다른 업체", "evidence": [{"from_seq": 99, "to_seq": 99}]},
      {"key": "decision_maker", "value": "대표", "evidence": [{"from_seq": 4, "to_seq": 4}]}]',
-   '[{"what": "견적서 보내기", "slot": {"day": {"kind": "period", "period": "weekend"}, "part": "any", "time": null, "approx": true},
+   '[{"by": "rep", "what": "견적서 보내기", "slot": {"day": {"kind": "period", "period": "weekend"}, "part": "any", "time": null, "approx": true},
       "evidence": [{"from_seq": 8, "to_seq": 9}]},
-     {"what": "", "slot": null, "evidence": [{"from_seq": 1, "to_seq": 1}]}]',
+     {"by": "rep", "what": "", "slot": null, "evidence": [{"from_seq": 1, "to_seq": 1}]}]',
    '{"slot": {"day": {"kind": "weekday", "weekday": 4, "week": "this"}, "part": "afternoon", "time": {"hour": 3, "minute": 0}, "approx": true},
      "evidence": [{"from_seq": 10, "to_seq": 10}]}');
 
@@ -120,9 +120,10 @@ insert into ai.correction (tenant_id, target_type, target_id, lead_id, field, be
 commit;
 do $$
 begin
-  if (select count(*) from core.outbox_event
-      where tenant_id = 'd0000000-0000-0000-0000-000000000001' and topic = 'customer_card.rebuild'
-        and payload = '{"contact_id": "d0000000-0000-0000-0000-000000000c01"}') is distinct from 1 then
+  if (select count(*) from platform.job
+      where tenant_id = 'd0000000-0000-0000-0000-000000000001' and kind = 'customer_card.rebuild'
+        and subject_type = 'contact' and subject_id = 'd0000000-0000-0000-0000-000000000c01'
+        and status = 'queued') is distinct from 1 then
     raise exception '카드 사실 수정이 다시 만들기 사건을 남기지 않음';
   end if;
 end $$;
@@ -136,6 +137,7 @@ select pg_temp.enter('d0000000-0000-0000-0000-000000000001', null, 'system');
 do $$
 declare
   c jsonb;
+  b jsonb;
   f jsonb;
   k record;
 begin
@@ -197,6 +199,23 @@ begin
   end if;
   if (select version from ai.customer_card where contact_id = 'd0000000-0000-0000-0000-000000000c01') is distinct from 1 then
     raise exception '무변경인데 판 번호가 오름';
+  end if;
+
+  -- 통화 202가 시작되기 전의 카드(그 통화를 읽을 때의 입력): 그 통화의 사실, 반론, 약속과 그 뒤의 사람 수정이 빠진다.
+  b := ai.build_customer_card('d0000000-0000-0000-0000-000000000c01', '2026-11-26 10:00+09');
+  select e into f from jsonb_array_elements(b -> 'facts') e where e ->> 'key' = 'budget';
+  if f ->> 'source' is distinct from 'form' or f -> 'value' is distinct from '250' then
+    raise exception '통화 전 카드에 그 통화나 뒤의 수정이 들어감: %', f;
+  end if;
+  if (b -> 'objections' -> 0 ->> 'calls')::int is distinct from 1 or jsonb_array_length(b -> 'commitments') <> 0 then
+    raise exception '통화 전 카드의 반론이나 약속이 틀림: % %', b -> 'objections', b -> 'commitments';
+  end if;
+  if ai.build_customer_card('d0000000-0000-0000-0000-000000000c01', '2026-11-26 10:00+09') is distinct from b then
+    raise exception '같은 기준 시각에서 다른 카드가 나옴';
+  end if;
+  -- 첫 문의 전에는 문의가 없다.
+  if (ai.build_customer_card('d0000000-0000-0000-0000-000000000c01', '2026-09-01') ->> 'lead_count')::int <> 0 then
+    raise exception '기준 시각 뒤의 문의가 들어감';
   end if;
 end $$;
 commit;

@@ -131,18 +131,48 @@ begin
     end if;
   end loop;
 
-  -- 10. 컨텍스트 서명 키는 어떤 응용 역할도 읽을 수 없어야 한다
-  if has_table_privilege('app_rw', 'app.context_key', 'select')
-     or has_table_privilege('app_analytics', 'app.context_key', 'select')
-     or has_table_privilege('app_platform', 'app.context_key', 'select')
-     or has_table_privilege('app_maint', 'app.context_key', 'select') then
-    problem := 'app.context_key를 응용 역할이 읽을 수 있음';
-    return next;
-  end if;
+  -- 10. 비밀값(컨텍스트 서명 키, 결정 난수의 고객사 비밀값)은 어떤 응용 역할도 읽을 수 없어야 한다
+  for t in
+    select s.tbl, r.role
+    from unnest(array['app.context_key', 'app.tenant_seed']) as s(tbl)
+    cross join unnest(array['app_rw', 'app_analytics', 'app_platform', 'app_maint', 'app_dispatch', 'app_aggregate']) as r(role)
+    where to_regclass(s.tbl) is not null
+  loop
+    if has_table_privilege(t.role, t.tbl, 'select') then
+      problem := format('%s를 %s가 읽을 수 있음', t.tbl, t.role);
+      return next;
+    end if;
+  end loop;
 
   -- 11. 확장 함수(ext 스키마)는 소유자만 쓴다. 응용 역할이 hmac 등을 직접 부를 이유가 없다
   if has_schema_privilege('app_rw', 'ext', 'usage') or has_schema_privilege('app_analytics', 'ext', 'usage') then
     problem := 'ext 스키마가 응용 역할에 열려 있음';
+    return next;
+  end if;
+
+  -- 12. 집계 전용 역할(app_aggregate)은 집계 함수의 소유자일 뿐이다: 로그인 없음, 구성원 없음, 소유한 테이블 없음,
+  --     소유한 함수는 platform.refresh_industry_priors 하나. 응용과 분석 역할은 그 함수를 부를 수 없다.
+  if exists (select 1 from pg_roles where rolname = 'app_aggregate' and rolcanlogin)
+     or exists (select 1 from pg_auth_members m join pg_roles r on r.oid = m.roleid where r.rolname = 'app_aggregate') then
+    problem := 'app_aggregate에 로그인이나 구성원이 있음';
+    return next;
+  end if;
+  if exists (select 1 from pg_class c join pg_roles r on r.oid = c.relowner where r.rolname = 'app_aggregate')
+     or exists (select 1 from pg_proc p join pg_roles r on r.oid = p.proowner
+                where r.rolname = 'app_aggregate' and p.oid <> to_regprocedure('platform.refresh_industry_priors(date)')) then
+    problem := 'app_aggregate가 집계 함수 밖의 객체를 소유함';
+    return next;
+  end if;
+  if to_regprocedure('platform.refresh_industry_priors(date)') is not null
+     and (has_function_privilege('app_rw', 'platform.refresh_industry_priors(date)', 'execute')
+          or has_function_privilege('app_analytics', 'platform.refresh_industry_priors(date)', 'execute')) then
+    problem := '응용 또는 분석 역할이 업종 집계 함수를 부를 수 있음';
+    return next;
+  end if;
+  -- 13. 업종 초기값 표에는 고객사를 가리키는 칸이 없다
+  if exists (select 1 from pg_attribute a where a.attrelid = to_regclass('platform.industry_prior')
+             and a.attname = 'tenant_id' and not a.attisdropped) then
+    problem := 'platform.industry_prior에 tenant_id가 있음';
     return next;
   end if;
 end $$;

@@ -5,22 +5,35 @@
 
 set role app_owner;
 
--- 고객사 기준선을 당길 초기값.
--- 업종 팩의 기본값(content.priors.<metric>_rate)이 있으면 그것, 없으면 없음(축소하지 않는다).
--- 업종 집계 초기값(ADR 0006)은 그 영역에서 이 함수 한 곳에 붙인다.
-create or replace function kb.tenant_prior(p_metric text, out rate double precision, out source text)
+-- 고객사 기준선을 당길 초기값. 차례대로
+--   1) 업종 집계 초기값(platform.industry_prior, ADR 0006): 고객사의 업종에서 기준일 이전 가장 최근 달의 값
+--   2) 업종 팩 기본값(content.priors.<metric>_rate): dim이 전체('')일 때만
+--   3) 없음(축소하지 않는다)
+create or replace function kb.tenant_prior(p_metric text, p_dim text default '', p_as_of date default current_date,
+                                           out rate double precision, out source text)
 language plpgsql stable as $$
 declare
   v_pack text;
 begin
   select t.industry_pack_key into v_pack from platform.tenant t where t.id = app.tenant_id();
-  select case when jsonb_typeof(p.content #> array['priors', p_metric || '_rate']) = 'number'
-              then (p.content #>> array['priors', p_metric || '_rate'])::double precision end
-    into rate
-  from platform.industry_pack p
-  where p.key = v_pack and p.status = 'active'
-  order by p.version desc
+  select i.rate into rate
+  from platform.industry_prior i
+  where i.industry_pack_key = v_pack and i.metric = p_metric and i.dim = p_dim and i.as_of <= p_as_of
+  order by i.as_of desc
   limit 1;
+  if found then
+    source := 'industry';
+    return;
+  end if;
+  if p_dim = '' then
+    select case when jsonb_typeof(p.content #> array['priors', p_metric || '_rate']) = 'number'
+                then (p.content #>> array['priors', p_metric || '_rate'])::double precision end
+      into rate
+    from platform.industry_pack p
+    where p.key = v_pack and p.status = 'active'
+    order by p.version desc
+    limit 1;
+  end if;
   if rate between 0 and 1 then
     source := 'pack';
   else
@@ -28,6 +41,66 @@ begin
     source := 'none';
   end if;
 end $$;
+
+-- 관계 통계의 단위: (맥락, 화법, 문의) 한 줄과 그 가중치, 결과. 관계 통계(kb.refresh_relation_stats)와
+-- 주간 개선 후보(kb.refresh_loop_candidates, 영업사원별 방향)가 같은 정의를 쓰도록 한 곳에 둔다.
+-- 규칙은 아래 kb.refresh_relation_stats의 주석과 같다. 현재 컨텍스트의 고객사만 본다. membership_id는 문의의 현재 담당자.
+create or replace function kb.relation_units(p_lo timestamptz, p_hi timestamptz)
+returns table (context_id uuid, subject_id uuid, lead_id uuid, membership_id uuid, w double precision,
+               closed boolean, won boolean, next_conv boolean, has_t boolean)
+language sql stable as $$
+  with
+  me as (select app.tenant_id() as tenant_id),
+  lead_pop as (
+    select l.id as lead_id, l.assigned_membership_id as membership_id,
+           (l.status in ('won', 'lost') and l.closed_at < p_hi) or l.status = 'do_not_contact' as closed,
+           (l.status = 'won' and l.closed_at < p_hi) as won
+    from core.lead l
+    where l.tenant_id = (select tenant_id from me) and l.received_at >= p_lo and l.received_at < p_hi and l.status <> 'invalid'
+  ),
+  conv as (
+    select k.lead_id, k.started_at
+    from core.call k
+    join lead_pop p on p.lead_id = k.lead_id
+    where k.tenant_id = (select tenant_id from me) and k.conversation_class = 'conversation' and k.started_at < p_hi
+  ),
+  occ as (
+    select o.lead_id, o.concept_id, c.ctype, k.started_at, coalesce(o.confidence, 1)::double precision as w
+    from ai.observation o
+    join lead_pop p on p.lead_id = o.lead_id
+    join kb.concept c on c.tenant_id = o.tenant_id and c.id = o.concept_id
+    join core.call k on k.tenant_id = o.tenant_id and k.id = o.call_id
+    where o.tenant_id = (select tenant_id from me) and o.is_current and o.created_at < p_hi and k.started_at < p_hi
+      and c.status in ('active', 'dormant') and not c.leaks_outcome and c.ctype <> 'outcome_reason'
+  ),
+  ctx_first as (
+    select lead_id, concept_id, min(started_at) as t, max(w) as w
+    from occ where ctype <> 'talk_track' group by 1, 2
+  ),
+  pair_first as (
+    select c.lead_id, c.concept_id as context_id, s.concept_id as subject_id, min(s.started_at) as t,
+           max(c.w) * max(s.w) as w
+    from ctx_first c
+    join occ s on s.lead_id = c.lead_id and s.ctype = 'talk_track' and s.started_at >= c.t
+    group by 1, 2, 3
+  ),
+  units as (
+    select null::uuid as context_id, null::uuid as subject_id, p.lead_id,
+           (select min(v.started_at) from conv v where v.lead_id = p.lead_id) as t, 1::double precision as w
+    from lead_pop p
+    union all
+    select concept_id, null::uuid, lead_id, t, w from ctx_first
+    union all
+    select context_id, subject_id, lead_id, t, w from pair_first
+  ),
+  scored as (
+    select u.context_id, u.subject_id, u.lead_id, p.membership_id, u.w, p.closed, p.won,
+           u.t is not null and exists (select 1 from conv v where v.lead_id = u.lead_id and v.started_at > u.t) as next_conv,
+           u.t is not null as has_t
+    from units u join lead_pop p on p.lead_id = u.lead_id
+  )
+  select context_id, subject_id, lead_id, membership_id, w, closed, won, next_conv, has_t from scored
+$$;
 
 -- 관계 통계를 as_of(고객사 시간대의 그날 0시) 기준으로 다시 계산한다. 같은 as_of의 이전 결과는 바꿔 넣는다.
 --   모집단   접수일이 [as_of - window_days, as_of)인 문의. 잘못된 문의(invalid)는 뺀다.
@@ -67,53 +140,8 @@ begin
   insert into kb.relation_stat (tenant_id, as_of, window_days, metric, context_concept_id, subject_concept_id,
                                 n_leads, n_eff, s_eff, rate_raw, prior_rate, prior_source, m, rate_shrunk, alpha, beta)
   with
-  lead_pop as (
-    select l.id as lead_id,
-           (l.status in ('won', 'lost') and l.closed_at < v_hi) or l.status = 'do_not_contact' as closed,
-           (l.status = 'won' and l.closed_at < v_hi) as won
-    from core.lead l
-    where l.tenant_id = v_tenant and l.received_at >= v_lo and l.received_at < v_hi and l.status <> 'invalid'
-  ),
-  conv as (
-    select k.lead_id, k.started_at
-    from core.call k
-    join lead_pop p on p.lead_id = k.lead_id
-    where k.tenant_id = v_tenant and k.conversation_class = 'conversation' and k.started_at < v_hi
-  ),
-  occ as (
-    select o.lead_id, o.concept_id, c.ctype, k.started_at, coalesce(o.confidence, 1)::double precision as w
-    from ai.observation o
-    join lead_pop p on p.lead_id = o.lead_id
-    join kb.concept c on c.tenant_id = o.tenant_id and c.id = o.concept_id
-    join core.call k on k.tenant_id = o.tenant_id and k.id = o.call_id
-    where o.tenant_id = v_tenant and o.is_current and o.created_at < v_hi and k.started_at < v_hi
-      and c.status in ('active', 'dormant') and not c.leaks_outcome and c.ctype <> 'outcome_reason'
-  ),
-  ctx_first as (
-    select lead_id, concept_id, min(started_at) as t, max(w) as w
-    from occ where ctype <> 'talk_track' group by 1, 2
-  ),
-  pair_first as (
-    select c.lead_id, c.concept_id as context_id, s.concept_id as subject_id, min(s.started_at) as t,
-           max(c.w) * max(s.w) as w
-    from ctx_first c
-    join occ s on s.lead_id = c.lead_id and s.ctype = 'talk_track' and s.started_at >= c.t
-    group by 1, 2, 3
-  ),
-  units as (
-    select null::uuid as context_id, null::uuid as subject_id, p.lead_id,
-           (select min(v.started_at) from conv v where v.lead_id = p.lead_id) as t, 1::double precision as w
-    from lead_pop p
-    union all
-    select concept_id, null::uuid, lead_id, t, w from ctx_first
-    union all
-    select context_id, subject_id, lead_id, t, w from pair_first
-  ),
   scored as (
-    select u.context_id, u.subject_id, u.w, p.closed, p.won,
-           u.t is not null and exists (select 1 from conv v where v.lead_id = u.lead_id and v.started_at > u.t) as next_conv,
-           u.t is not null as has_t
-    from units u join lead_pop p on p.lead_id = u.lead_id
+    select * from kb.relation_units(v_lo, v_hi)
   ),
   agg as (
     select context_id, subject_id, 'won'::text as metric,
@@ -131,7 +159,7 @@ begin
   tenant_level as (
     select a.metric, a.k, a.n, a.s, pr.rate as prior, pr.source as prior_source,
            case when pr.rate is null then 0 else v_m end as m
-    from agg a cross join lateral kb.tenant_prior(a.metric) pr
+    from agg a cross join lateral kb.tenant_prior(a.metric, '', v_as_of) pr
     where a.context_id is null
   ),
   tenant_rate as (

@@ -8,18 +8,20 @@ import type { ContextKey, TenantContext } from './context.ts';
 export interface TestEnv {
   readonly dbUrl: string;
   readonly analyticsUrl: string;
+  readonly dispatchUrl: string;
   readonly adminUrl: string;
   readonly key: ContextKey;
 }
 
 // with_db.sh 밖에서 부르면 null. 시험은 이때 건너뛴다.
 export function testEnv(): TestEnv | null {
-  const { SALES_AI_TEST_DB_URL, SALES_AI_TEST_ANALYTICS_URL, SALES_AI_TEST_ADMIN_URL, SALES_AI_TEST_CTX_KEY } = process.env;
-  if (!SALES_AI_TEST_DB_URL || !SALES_AI_TEST_ANALYTICS_URL || !SALES_AI_TEST_ADMIN_URL || !SALES_AI_TEST_CTX_KEY) return null;
+  const { SALES_AI_TEST_DB_URL, SALES_AI_TEST_ANALYTICS_URL, SALES_AI_TEST_DISPATCH_URL, SALES_AI_TEST_ADMIN_URL, SALES_AI_TEST_CTX_KEY } = process.env;
+  if (!SALES_AI_TEST_DB_URL || !SALES_AI_TEST_ANALYTICS_URL || !SALES_AI_TEST_DISPATCH_URL || !SALES_AI_TEST_ADMIN_URL || !SALES_AI_TEST_CTX_KEY) return null;
   const [id, hex] = SALES_AI_TEST_CTX_KEY.split(':');
   return {
     dbUrl: SALES_AI_TEST_DB_URL,
     analyticsUrl: SALES_AI_TEST_ANALYTICS_URL,
+    dispatchUrl: SALES_AI_TEST_DISPATCH_URL,
     adminUrl: SALES_AI_TEST_ADMIN_URL,
     key: { id: Number(id), secret: Buffer.from(hex ?? '', 'hex') },
   };
@@ -35,6 +37,17 @@ export async function adminExec(env: TestEnv, sql: string, values: readonly unkn
   await client.connect();
   try {
     await client.query(sql, [...values]);
+  } finally {
+    await client.end();
+  }
+}
+
+// 슈퍼유저로 읽는다. 시험의 확인(저장된 값, 모델 호출 기록)에만 쓴다.
+export async function adminQuery<R extends Record<string, unknown>>(env: TestEnv, sql: string, values: readonly unknown[] = []): Promise<R[]> {
+  const client = new pg.Client({ connectionString: env.adminUrl });
+  await client.connect();
+  try {
+    return (await client.query<R>(sql, [...values])).rows;
   } finally {
     await client.end();
   }

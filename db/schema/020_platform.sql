@@ -21,6 +21,8 @@ create table platform.tenant (
                      check (status in ('provisioning', 'active', 'suspended', 'offboarding', 'deleted')),
   cell               text not null default 'shared-1',   -- 이 고객사가 놓인 DB 묶음. 대형 고객은 전용 셀로 옮긴다.
   industry_pack_key  text,
+  ai_channel         text not null default 'standard'     -- 모델 경로표(platform.prompt_route)의 채널. 요금제별 AI 구성
+                     check (ai_channel ~ '^[a-z][a-z0-9_]{0,30}$'),
   timezone           text not null default 'Asia/Seoul',
   locale             text not null default 'ko-KR',
   data_key_ref       text,                                -- 고객사 전용 암호화 키(KMS로 감싼 키)의 참조
@@ -101,7 +103,7 @@ create table platform.industry_pack (
 create table platform.ai_task (
   key          text primary key,           -- 예: call.extract, brief.full, followup.recommend
   description  text not null,
-  kind         text not null check (kind in ('generate', 'judge', 'transcribe', 'redact')),
+  kind         text not null check (kind in ('generate', 'extract', 'judge', 'transcribe', 'redact')),
   created_at   timestamptz not null default now()
 );
 
@@ -116,11 +118,12 @@ create table platform.prompt_version (
   system_prompt text not null,
   output_schema jsonb,
   content_hash  text not null,
+  -- draft: 등록만. shadow, active: 경로표에 올릴 수 있다. 어느 고객사에 어떤 버전이 도는지는 경로표가 정한다.
   status        text not null default 'draft' check (status in ('draft', 'shadow', 'active', 'retired')),
   created_at    timestamptz not null default now(),
-  unique (task_key, version)
+  unique (task_key, version),
+  unique (id, task_key)
 );
-create unique index prompt_version_one_active on platform.prompt_version (task_key) where status = 'active';
 
 -- 판단 모델(Jev)에 던지는 질문 정의. 지시문은 영어로 쓴다(근거: docs/design/03-ai-layer.md).
 create table platform.question_def (
@@ -222,6 +225,21 @@ begin
   end if;
 end $$;
 
+-- 업종 집계 초기값(ADR 0006). 고객사 id가 없다. 같은 업종 5곳 이상이 기여한 숫자만 있고(n_tenants), 집계 전용 함수
+-- platform.refresh_industry_priors(160)만 쓴다. 읽는 곳은 사전 평균 자리(kb.tenant_prior, 연결률 축소)뿐이다.
+--   metric   connect(연결률), won(성사율), concept_seen(업종 팩 표준 개념의 출현율), concept_won(그 개념이 나온 문의의 성사율)
+--   dim      ''(전체) | cell:<요일×시간대 칸 0~83> | source_kind:<유입 경로 유형> | concept:<업종 팩 개념 키>
+create table platform.industry_prior (
+  industry_pack_key  text not null,
+  metric             text not null check (metric in ('connect', 'won', 'concept_seen', 'concept_won')),
+  dim                text not null default '' check (dim ~ '^(|cell:[0-9]{1,2}|source_kind:[a-z_]{1,30}|concept:[a-z][a-z0-9_]{0,60})$'),
+  as_of              date not null check (extract(day from as_of) = 1),
+  rate               double precision not null check (rate between 0 and 1),
+  n_tenants          int not null check (n_tenants >= 5),
+  computed_at        timestamptz not null default now(),
+  primary key (industry_pack_key, metric, dim, as_of)
+);
+
 -- 고객사별 일일 사용량. 과금과 비용 한도에 쓴다. 내용이 아닌 수량만 담는다.
 create table platform.usage_daily (
   tenant_id   uuid not null references platform.tenant (id),
@@ -252,7 +270,7 @@ end $$;
 reset role;
 
 -- API는 platform 테이블을 직접 쓰지 않고 필요한 것만 읽는다.
-grant select on platform.tenant, platform.industry_pack, platform.ai_task,
+grant select on platform.tenant, platform.industry_pack, platform.industry_prior, platform.ai_task,
                 platform.prompt_version, platform.question_def,
                 platform.question_set, platform.question_set_member, platform.holiday to app_rw;
 revoke execute on function platform.record_usage(text, numeric, numeric) from public;
