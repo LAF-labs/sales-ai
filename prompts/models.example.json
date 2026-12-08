@@ -1,0 +1,5 @@
+{
+  "reader": { "provider": "fake", "model": "fake-reader-v1" },
+  "points": { "provider": "fake", "model": "fake-points-v1" },
+  "judge": { "provider": "fake", "model": "fake-judge-v1" }
+}

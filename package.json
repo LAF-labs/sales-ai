@@ -1,0 +1,23 @@
+{
+  "name": "sales-ai",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*"
+  ],
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "test": "node --test \"packages/*/test/*.test.ts\"",
+    "test:int": "db/tests/with_db.sh node --test \"packages/*/test/*.int.ts\"",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "check:deps": "node scripts/check-deps.mjs",
+    "check:prompts": "node packages/prompts/src/cli.ts check",
+    "prompts:register": "node packages/prompts/src/cli.ts register"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.9.0"
+  }
+}

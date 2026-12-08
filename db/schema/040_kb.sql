@@ -22,17 +22,21 @@ create table kb.concept (
   label        text not null,
   description  text not null default '',   -- 판단 질문의 기준 문구로 쓰인다
   parent_id    uuid,
-  status       text not null default 'active' check (status in ('candidate', 'active', 'retired')),
+  -- active: 쓰인다. dormant: 8주 동안 관찰이 없다. 프롬프트의 개념 목록에서는 빼지 않고(빼면 앞부분이 바뀌어 캐시가 깨진다)
+  -- 브리프, 짚을 포인트, 대시보드 축에서 코드가 무시한다. 다시 관찰되면 active로 돌아온다.
+  status       text not null default 'active' check (status in ('candidate', 'active', 'dormant', 'retired')),
+  status_changed_at timestamptz not null default now(),
   origin       text not null default 'pack' check (origin in ('pack', 'leader', 'ai_proposal')),
+  -- 결과가 정해진 뒤에만 나오는 개념(예: 결제 안내). 성사와 함께 움직일 수밖에 없어 통계와 예측 입력에서 뺀다.
+  leaks_outcome boolean not null default false,
   created_at   timestamptz not null default now(),
-  retired_at   timestamptz,
   primary key (id),
   unique (tenant_id, id),
   unique (tenant_id, ctype, key),
   foreign key (tenant_id, parent_id) references kb.concept (tenant_id, id)
 );
 
--- 개념 간 관계와 그 근거 통계. 통계는 코드(SQL)가 계산하고 모델은 계산하지 않는다.
+-- 개념 간 관계: 리더가 확정한 관계만 둔다(예: 이 반론에는 이 화법). 숫자는 kb.relation_stat 한 곳에만 있다.
 create table kb.concept_relation (
   tenant_id        uuid not null references platform.tenant (id),
   id               uuid not null default app.uuid_v7(),
@@ -43,15 +47,58 @@ create table kb.concept_relation (
                      'often_with',    -- 함께 자주 나타남
                      'raised_by')),   -- 거절 사유 -> 고객 유형
   to_concept_id    uuid not null,
-  stats            jsonb not null default '{}',   -- n, 전환 수, 기준 대비 차이, 신뢰구간, 집계 기간
-  status           text not null default 'observed' check (status in ('observed', 'approved', 'retired')),
-  computed_at      timestamptz not null default now(),
+  status           text not null default 'approved' check (status in ('approved', 'retired')),
+  approved_by      uuid,
+  approved_at      timestamptz,
+  created_at       timestamptz not null default now(),
   primary key (id),
   unique (tenant_id, id),
   unique (tenant_id, from_concept_id, rel, to_concept_id),
   foreign key (tenant_id, from_concept_id) references kb.concept (tenant_id, id),
-  foreign key (tenant_id, to_concept_id)   references kb.concept (tenant_id, id)
+  foreign key (tenant_id, to_concept_id)   references kb.concept (tenant_id, id),
+  foreign key (tenant_id, approved_by)     references core.membership (tenant_id, id),
+  check (status <> 'approved' or approved_at is not null)
 );
+
+-- 관계 통계: 맥락(개념)이 나온 문의의 성사율과, 그 맥락에서 화법을 쓴 문의의 성사율.
+-- 야간 작업(kb.refresh_relation_stats, 100_ontology.sql)이 고객사 단위로 전부 다시 계산해 날짜별 묶음으로 쌓는다.
+--   세는 단위는 문의다. won은 종결된 문의에서만, advanced는 다음 대화나 종결로 결과가 난 문의에서만 센다.
+--   애매한 관찰은 버리지 않고 보정한 확률(ai.observation.confidence)을 가중치로 센다. 문의 하나의 가중치는
+--   그 개념 관찰 중 가장 높은 확률이고, 맥락+화법은 두 가중치의 곱이다. 비율과 축소는 가중 합(n_eff, s_eff)으로 한다.
+--   작은 표본은 바로 위 단계로 당긴다: 맥락+화법 -> 맥락 -> 고객사 -> 업종 초기값(docs/design/07-build-decisions.md 3장).
+--   context_concept_id와 subject_concept_id가 모두 null이면 고객사 기준선, subject만 null이면 맥락 기준선이다.
+create table kb.relation_stat (
+  tenant_id           uuid not null references platform.tenant (id),
+  id                  uuid not null default app.uuid_v7(),
+  as_of               date not null,              -- 이 날 0시(고객사 시간대)까지의 자료로 계산했다
+  window_days         int  not null check (window_days between 7 and 730),   -- 접수일이 [as_of - window_days, as_of)인 문의
+  metric              text not null check (metric in ('won', 'advanced')),
+  context_concept_id  uuid,
+  subject_concept_id  uuid,
+  n_leads             int  not null check (n_leads >= 0),                      -- 칸에 든 문의 수(가중치 없이)
+  n_eff               double precision not null check (n_eff >= 0 and n_eff <= n_leads + 1e-9),   -- 가중 문의 수
+  s_eff               double precision not null check (s_eff >= 0 and s_eff <= n_eff + 1e-9),     -- 가중 성공 수
+  rate_raw            double precision check (rate_raw between 0 and 1),     -- s_eff / n_eff. n_eff = 0이면 null
+  prior_rate          double precision check (prior_rate between 0 and 1),   -- 당긴 기준. 없으면 null(축소하지 않음)
+  prior_source        text not null check (prior_source in ('context', 'tenant', 'industry', 'pack', 'none')),
+  m                   double precision not null check (m >= 0),
+  rate_shrunk         double precision not null check (rate_shrunk between 0 and 1),
+  alpha               double precision not null check (alpha >= 0),  -- 베타 분포: s_eff + m * prior_rate
+  beta                double precision not null check (beta >= 0),   --            (n_eff - s_eff) + m * (1 - prior_rate)
+  computed_at         timestamptz not null default now(),
+  primary key (id),
+  unique (tenant_id, id),
+  foreign key (tenant_id, context_concept_id) references kb.concept (tenant_id, id),
+  foreign key (tenant_id, subject_concept_id) references kb.concept (tenant_id, id),
+  check (subject_concept_id is null or context_concept_id is not null),
+  check ((prior_source = 'none') = (prior_rate is null)),
+  check (prior_source <> 'none' or m = 0)
+);
+create unique index relation_stat_key on kb.relation_stat (
+  tenant_id, as_of, metric,
+  coalesce(context_concept_id, '00000000-0000-0000-0000-000000000000'::uuid),
+  coalesce(subject_concept_id, '00000000-0000-0000-0000-000000000000'::uuid));
+create index relation_stat_by_context on kb.relation_stat (tenant_id, context_concept_id, metric, as_of desc);
 
 create table kb.playbook (
   tenant_id   uuid not null references platform.tenant (id),
@@ -177,6 +224,9 @@ create table kb.experiment_assignment (
 call app.rls_tenant_write_guard('kb.concept',          'app.can_curate()');
 call app.rls_tenant_write_guard('kb.concept_relation', 'app.can_curate()');
 call app.rls_tenant_write_guard('kb.playbook',         'app.can_curate()');
+
+-- 관계 통계: 전원이 읽고(브리프의 근거), 야간 작업만 쓴다.
+call app.rls_tenant_write_guard('kb.relation_stat',    'app.is_system()');
 
 -- 플레이북 버전: 영업사원은 활성 버전만 본다.
 call app.rls('kb.playbook_version',

@@ -1,0 +1,74 @@
+{
+  "title": "일반: 문의 고객 전화 영업",
+  "priors": {
+    "connect_rate": 0.45,
+    "won_rate": 0.1,
+    "advanced_rate": 0.35
+  },
+  "concepts": [
+    { "ctype": "objection", "key": "price_high", "label": "가격 부담", "description": "고객이 가격이나 비용이 비싸다, 부담된다, 예산을 넘는다고 말함" },
+    { "ctype": "objection", "key": "timing_later", "label": "지금은 때가 아님", "description": "고객이 시기, 일정, 사정을 들어 지금은 진행하지 않고 나중으로 미룸" },
+    { "ctype": "objection", "key": "needs_consult", "label": "상의 필요", "description": "고객이 가족, 배우자, 동업자, 윗사람 등 다른 사람과 상의하거나 허락을 받아야 한다고 말함" },
+    { "ctype": "objection", "key": "comparing", "label": "다른 곳과 비교", "description": "고객이 다른 업체나 상품과 비교하는 중이거나 다른 견적을 받아 보겠다고 말함" },
+    { "ctype": "objection", "key": "trust_doubt", "label": "믿음 부족", "description": "고객이 업체, 효과, 품질, 후기를 믿기 어렵다고 하거나 의심하는 말을 함" },
+    { "ctype": "objection", "key": "no_need", "label": "필요 없음", "description": "고객이 지금은 필요가 없다거나 관심이 없다고 말함" },
+    { "ctype": "objection", "key": "already_solved", "label": "이미 해결", "description": "고객이 이미 다른 곳에서 구매나 계약을 했거나 문제를 해결했다고 말함" },
+    { "ctype": "objection", "key": "forgot_inquiry", "label": "문의 기억 없음", "description": "고객이 문의를 남긴 기억이 없거나 왜 연락이 왔는지 모르겠다고 말함" },
+    { "ctype": "buying_signal", "key": "asks_price_detail", "label": "가격·조건 질문", "description": "고객이 구체적인 가격, 할인, 결제 방법, 계약 조건을 물음" },
+    { "ctype": "buying_signal", "key": "asks_process", "label": "진행 절차 질문", "description": "고객이 일정, 절차, 시작 시기, 다음 단계를 구체적으로 물음" },
+    { "ctype": "buying_signal", "key": "requests_material", "label": "자료 요청", "description": "고객이 견적서, 안내 자료, 사례를 보내 달라고 요청함" },
+    { "ctype": "talk_track", "key": "value_reframe", "label": "가치로 다시 보기", "description": "영업사원이 가격을 고객이 얻는 것(효과, 품질, 기간, 아끼는 비용)과 견주어 설명함" },
+    { "ctype": "talk_track", "key": "social_proof", "label": "사례 제시", "description": "영업사원이 비슷한 고객의 사례, 후기, 결과를 들어 설명함" },
+    { "ctype": "talk_track", "key": "small_next_step", "label": "작은 다음 단계", "description": "영업사원이 당장의 결정 대신 부담이 작은 다음 단계(자료 보기, 짧은 상담, 방문 일정)를 제안함" },
+    { "ctype": "talk_track", "key": "consult_support", "label": "상의 돕기", "description": "영업사원이 고객이 상의할 사람에게 보여 줄 자료나 설명을 제안하거나 함께 통화하자고 제안함" },
+    { "ctype": "talk_track", "key": "comparison_guide", "label": "비교 기준 안내", "description": "영업사원이 다른 곳과 비교할 때 봐야 할 기준을 알려 줌" }
+  ],
+  "fields": [
+    { "entity": "lead", "key": "need_summary", "label": "원하는 것", "dtype": "text", "extract_from_calls": true, "ask_rank": 1,
+      "description": "고객이 이번 문의로 해결하려는 것. 고객의 말을 살려 짧게" },
+    { "entity": "lead", "key": "timeline", "label": "희망 시기", "dtype": "text", "extract_from_calls": true, "ask_rank": 2, "stale_after": "60 days",
+      "description": "고객이 원하는 시작, 구매, 사용 시기. 말한 표현 그대로(예: 다음 달 초, 3월 중)" },
+    { "entity": "lead", "key": "budget", "label": "예산", "dtype": "number", "extract_from_calls": true, "ask_rank": 3, "stale_after": "90 days",
+      "description": "고객이 생각하는 예산. 원 단위의 온전한 수(예: 300만 원이면 3000000)" },
+    { "entity": "lead", "key": "decision_maker", "label": "결정하는 사람", "dtype": "select", "extract_from_calls": true, "ask_rank": 4,
+      "options": ["본인", "배우자·가족과 함께", "다른 사람", "회사·윗사람"],
+      "description": "구매를 누가 결정하는지. 고객이 말한 대로" },
+    { "entity": "lead", "key": "current_solution", "label": "지금 쓰는 것", "dtype": "text", "extract_from_calls": true,
+      "description": "고객이 지금 쓰고 있는 상품, 업체, 방법" },
+    { "entity": "lead", "key": "competitor", "label": "비교 중인 곳", "dtype": "text", "extract_from_calls": true,
+      "description": "고객이 비교하고 있다고 말한 업체나 상품" },
+    { "entity": "contact", "key": "best_time", "label": "통화 편한 때", "dtype": "text", "extract_from_calls": true, "stale_after": "90 days",
+      "description": "고객이 말한 통화하기 편한 요일이나 시간대" }
+  ],
+  "playbook": {
+    "name": "기본 통화 흐름",
+    "sections": [
+      { "key": "opening", "title": "문의 확인과 통화 가능 확인", "concepts": ["forgot_inquiry"],
+        "body": "누구인지와 어떤 문의로 전화했는지 밝히고, 지금 통화가 괜찮은지 묻는다. 곤란하다고 하면 편한 때를 정하고 끝낸다." },
+      { "key": "needs", "title": "필요와 상황 확인", "concepts": [],
+        "body": "왜 문의했는지, 지금 어떤 상황인지, 무엇을 가장 원하는지 묻고, 고객의 말로 다시 정리해 확인한다." },
+      { "key": "qualify", "title": "조건 확인", "concepts": [],
+        "body": "예산, 원하는 시기, 결정에 함께하는 사람을 확인한다." },
+      { "key": "propose", "title": "맞춤 제안", "concepts": ["social_proof"],
+        "body": "고객이 말한 필요에 맞는 상품이나 방법 하나를 제안하고, 그것이 그 필요에 어떻게 맞는지 설명한다." },
+      { "key": "price_reply", "title": "가격 부담 응대", "concepts": ["price_high", "value_reframe"],
+        "body": "가격이 부담된다고 하면 반박하기 전에 무엇과 견주어 비싼지 묻고, 고객이 얻는 것과 견주어 설명한다." },
+      { "key": "consult_reply", "title": "상의 필요 응대", "concepts": ["needs_consult", "consult_support"],
+        "body": "상의가 필요하다고 하면 상의할 때 무엇이 쟁점일지 묻고, 상의할 사람에게 보여 줄 자료나 함께 통화를 제안한다." },
+      { "key": "compare_reply", "title": "비교 중 응대", "concepts": ["comparing", "comparison_guide"],
+        "body": "다른 곳과 비교 중이라고 하면 무엇을 기준으로 고를지 묻고, 비교할 때 볼 기준을 알려 준다." },
+      { "key": "next_step", "title": "다음 단계 합의", "concepts": ["timing_later", "small_next_step"],
+        "body": "통화를 끝내기 전에 다음에 할 일과 때를 구체적으로 정한다(무엇을, 언제, 누가)." }
+    ]
+  },
+  "follow_up_policy": {
+    "max_rounds": 3,
+    "min_gap": "2 hours",
+    "max_gap": "30 days",
+    "default_gaps": ["1 day", "3 days", "7 days"],
+    "call_hours": { "start": "09:00", "end": "20:00", "days": [1, 2, 3, 4, 5] },
+    "auto_close_after": "45 days",
+    "min_attempts": 3,
+    "retry_gaps": ["2 hours", "4 hours", "1 day"]
+  }
+}

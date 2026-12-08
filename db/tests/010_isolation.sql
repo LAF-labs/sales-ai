@@ -3,11 +3,9 @@
 -- 고객사 A(영업사원 2명, 리더 1명)와 고객사 B를 만들고, 서로의 데이터가 어떤 경로로도 보이지 않는지 확인한다.
 
 \set ON_ERROR_STOP on
+\ir lib/context.psql
 
--- 테스트용 로그인 역할
-create role t_api     login in role app_rw;
-create role t_chat    login in role app_analytics;
-create role t_console login in role app_platform;
+-- 테스트용 로그인 역할(t_api, t_chat, t_console)은 lib/context.psql이 만든다.
 
 -- ---------------------------------------------------------------------------
 -- 0. 스키마 규칙 검사
@@ -115,9 +113,6 @@ insert into core.audit_log (tenant_id, actor_kind, action) values
   ('a0000000-0000-0000-0000-000000000001', 'system', 'seed'),
   ('b0000000-0000-0000-0000-000000000001', 'system', 'seed');
 
-insert into core.outbox_event (tenant_id, topic, payload) values
-  ('a0000000-0000-0000-0000-000000000001', 'seed', '{}'),
-  ('b0000000-0000-0000-0000-000000000001', 'seed', '{}');
 
 insert into platform.ai_task (key, description, kind) values
   ('call.extract', '통화 분석', 'generate'), ('call.judge', '통화 판단', 'judge');
@@ -134,25 +129,85 @@ insert into ai.call_analysis (tenant_id, call_id, lead_id, transcript_id, summar
   ('b0000000-0000-0000-0000-000000000001', 'b0000000-0000-0000-0000-000000000201', 'b0000000-0000-0000-0000-000000000101', 'b0000000-0000-0000-0000-000000000301', 'B1 요약');
 
 insert into ai.judgment (tenant_id, subject_type, subject_id, lead_id, question_key, question_version, answer, decided_by) values
-  ('a0000000-0000-0000-0000-000000000001', 'call', 'a0000000-0000-0000-0000-000000000201', 'a0000000-0000-0000-0000-000000000101', 'call.outcome', 1, '"positive"', 'jev'),
-  ('a0000000-0000-0000-0000-000000000001', 'call', 'a0000000-0000-0000-0000-000000000202', 'a0000000-0000-0000-0000-000000000102', 'call.outcome', 1, '"declined"', 'jev'),
-  ('b0000000-0000-0000-0000-000000000001', 'call', 'b0000000-0000-0000-0000-000000000201', 'b0000000-0000-0000-0000-000000000101', 'call.outcome', 1, '"positive"', 'jev');
+  ('a0000000-0000-0000-0000-000000000001', 'call', 'a0000000-0000-0000-0000-000000000201', 'a0000000-0000-0000-0000-000000000101', 'call.outcome', 1, '"positive"', 'llm'),
+  ('a0000000-0000-0000-0000-000000000001', 'call', 'a0000000-0000-0000-0000-000000000202', 'a0000000-0000-0000-0000-000000000102', 'call.outcome', 1, '"declined"', 'llm'),
+  ('b0000000-0000-0000-0000-000000000001', 'call', 'b0000000-0000-0000-0000-000000000201', 'b0000000-0000-0000-0000-000000000101', 'call.outcome', 1, '"positive"', 'llm');
 
 insert into ai.observation (tenant_id, call_id, lead_id, concept_id, transcript_id, source) values
-  ('a0000000-0000-0000-0000-000000000001', 'a0000000-0000-0000-0000-000000000201', 'a0000000-0000-0000-0000-000000000101', 'a0000000-0000-0000-0000-0000000000c1', 'a0000000-0000-0000-0000-000000000301', 'jev'),
-  ('a0000000-0000-0000-0000-000000000001', 'a0000000-0000-0000-0000-000000000202', 'a0000000-0000-0000-0000-000000000102', 'a0000000-0000-0000-0000-0000000000c1', 'a0000000-0000-0000-0000-000000000302', 'jev'),
-  ('b0000000-0000-0000-0000-000000000001', 'b0000000-0000-0000-0000-000000000201', 'b0000000-0000-0000-0000-000000000101', 'b0000000-0000-0000-0000-0000000000c1', 'b0000000-0000-0000-0000-000000000301', 'jev');
+  ('a0000000-0000-0000-0000-000000000001', 'a0000000-0000-0000-0000-000000000201', 'a0000000-0000-0000-0000-000000000101', 'a0000000-0000-0000-0000-0000000000c1', 'a0000000-0000-0000-0000-000000000301', 'llm'),
+  ('a0000000-0000-0000-0000-000000000001', 'a0000000-0000-0000-0000-000000000202', 'a0000000-0000-0000-0000-000000000102', 'a0000000-0000-0000-0000-0000000000c1', 'a0000000-0000-0000-0000-000000000302', 'llm'),
+  ('b0000000-0000-0000-0000-000000000001', 'b0000000-0000-0000-0000-000000000201', 'b0000000-0000-0000-0000-000000000101', 'b0000000-0000-0000-0000-0000000000c1', 'b0000000-0000-0000-0000-000000000301', 'llm');
 
 insert into platform.question_def (key, version, qtype, instructions, param_kind, status) values
   ('concept.objection', 1, 'noul', 'Did the customer express this concern: {description}?', 'concept', 'active');
-insert into ai.label_pass (tenant_id, call_id, lead_id, transcript_id, question_key, question_version, model_version, results) values
-  ('a0000000-0000-0000-0000-000000000001', 'a0000000-0000-0000-0000-000000000201', 'a0000000-0000-0000-0000-000000000101', 'a0000000-0000-0000-0000-000000000301', 'concept.objection', 1, 'jev-test', '{"price_too_high": {"p": 0.97}, "no_time": {"p": 0.02}}'),
-  ('b0000000-0000-0000-0000-000000000001', 'b0000000-0000-0000-0000-000000000201', 'b0000000-0000-0000-0000-000000000101', 'b0000000-0000-0000-0000-000000000301', 'concept.objection', 1, 'jev-test', '{"price_too_high": {"p": 0.10}}');
+insert into platform.question_set (id, key, version, model, status) values
+  ('00000000-0000-0000-0000-00000000a5e1', 'call.judge', 1, 'judge-model-2026-01-01', 'draft');
+insert into platform.question_set_member (set_id, question_key, question_version) values
+  ('00000000-0000-0000-0000-00000000a5e1', 'call.outcome', 1),
+  ('00000000-0000-0000-0000-00000000a5e1', 'concept.objection', 1);
+update platform.question_set set status = 'active' where id = '00000000-0000-0000-0000-00000000a5e1';
+insert into ai.judge_pass (tenant_id, id, call_id, lead_id, transcript_id, question_set_id, model_version, results) values
+  ('a0000000-0000-0000-0000-000000000001', 'a0000000-0000-0000-0000-000000000501', 'a0000000-0000-0000-0000-000000000201', 'a0000000-0000-0000-0000-000000000101', 'a0000000-0000-0000-0000-000000000301', '00000000-0000-0000-0000-00000000a5e1', 'judge-model-2026-01-01',
+   '{"call.outcome": {"answer": "positive", "p": 0.93}, "concept.objection": {"price_too_high": {"p": 0.97}, "no_time": {"p": 0.02}}}'),
+  ('b0000000-0000-0000-0000-000000000001', 'b0000000-0000-0000-0000-000000000501', 'b0000000-0000-0000-0000-000000000201', 'b0000000-0000-0000-0000-000000000101', 'b0000000-0000-0000-0000-000000000301', '00000000-0000-0000-0000-00000000a5e1', 'judge-model-2026-01-01',
+   '{"call.outcome": {"answer": "positive", "p": 0.91}, "concept.objection": {"price_too_high": {"p": 0.10}}}');
 
-insert into ai.brief (tenant_id, lead_id, round_no, kind, status) values
-  ('a0000000-0000-0000-0000-000000000001', 'a0000000-0000-0000-0000-000000000101', 1, 'full', 'ready'),
-  ('a0000000-0000-0000-0000-000000000001', 'a0000000-0000-0000-0000-000000000102', 1, 'full', 'ready'),
-  ('b0000000-0000-0000-0000-000000000001', 'b0000000-0000-0000-0000-000000000101', 1, 'full', 'ready');
+insert into ai.concept_mention (tenant_id, call_id, lead_id, transcript_id, ctype, phrase, evidence) values
+  ('a0000000-0000-0000-0000-000000000001', 'a0000000-0000-0000-0000-000000000201', 'a0000000-0000-0000-0000-000000000101', 'a0000000-0000-0000-0000-000000000301', 'objection', '배송 기간 걱정', '[{"from_seq": 1, "to_seq": 2}]'),
+  ('b0000000-0000-0000-0000-000000000001', 'b0000000-0000-0000-0000-000000000201', 'b0000000-0000-0000-0000-000000000101', 'b0000000-0000-0000-0000-000000000301', 'objection', '설치 일정', '[{"from_seq": 0, "to_seq": 0}]');
+
+insert into ai.customer_card (tenant_id, contact_id, card, content_hash) values
+  ('a0000000-0000-0000-0000-000000000001', 'a0000000-0000-0000-0000-000000000c01', '{"v": 1}', '\x01'),
+  ('a0000000-0000-0000-0000-000000000001', 'a0000000-0000-0000-0000-000000000c02', '{"v": 1}', '\x02'),
+  ('b0000000-0000-0000-0000-000000000001', 'b0000000-0000-0000-0000-000000000c01', '{"v": 1}', '\x03');
+
+insert into kb.relation_stat (tenant_id, as_of, window_days, metric, n_leads, n_eff, s_eff, rate_raw, prior_rate, prior_source, m, rate_shrunk, alpha, beta) values
+  ('a0000000-0000-0000-0000-000000000001', current_date, 180, 'won', 2, 2, 0, 0, null, 'none', 0, 0, 0, 2),
+  ('b0000000-0000-0000-0000-000000000001', current_date, 180, 'won', 1, 1, 1, 1, null, 'none', 0, 1, 1, 0);
+
+insert into ai.brief (tenant_id, lead_id, round_no, kind, status, template_version, content, input_hash) values
+  ('a0000000-0000-0000-0000-000000000001', 'a0000000-0000-0000-0000-000000000101', 1, 'first', 'ready', 1, '{"cells": []}', sha256('brief-a1')),
+  ('a0000000-0000-0000-0000-000000000001', 'a0000000-0000-0000-0000-000000000102', 1, 'first', 'ready', 1, '{"cells": []}', sha256('brief-a2')),
+  ('b0000000-0000-0000-0000-000000000001', 'b0000000-0000-0000-0000-000000000101', 1, 'first', 'ready', 1, '{"cells": []}', sha256('brief-b1'));
+
+insert into platform.prompt_version (id, task_key, version, provider, model, system_prompt, content_hash) values
+  ('00000000-0000-0000-0000-00000000f901', 'call.points', 1, 'fake', 'fake-model-1', '자리 표시', 'iso');
+insert into ai.stage_run (tenant_id, id, call_id, stage, stage_version, input_hash, status) values
+  ('a0000000-0000-0000-0000-000000000001', 'a0000000-0000-0000-0000-000000000601', 'a0000000-0000-0000-0000-000000000201', 'points', 1, sha256('s1'), 'ok'),
+  ('a0000000-0000-0000-0000-000000000001', 'a0000000-0000-0000-0000-000000000602', 'a0000000-0000-0000-0000-000000000202', 'points', 1, sha256('s2'), 'ok'),
+  ('b0000000-0000-0000-0000-000000000001', 'b0000000-0000-0000-0000-000000000601', 'b0000000-0000-0000-0000-000000000201', 'points', 1, sha256('s3'), 'ok');
+insert into ai.next_point (tenant_id, lead_id, call_id, transcript_id, for_round, lane, stage_run_id, prompt_version_id, model_version, points) values
+  ('a0000000-0000-0000-0000-000000000001', 'a0000000-0000-0000-0000-000000000101', 'a0000000-0000-0000-0000-000000000201',
+   'a0000000-0000-0000-0000-000000000301', 2, 'batch', 'a0000000-0000-0000-0000-000000000601', '00000000-0000-0000-0000-00000000f901', 'fake-model-1', '[]'),
+  ('a0000000-0000-0000-0000-000000000001', 'a0000000-0000-0000-0000-000000000102', 'a0000000-0000-0000-0000-000000000202',
+   'a0000000-0000-0000-0000-000000000302', 2, 'batch', 'a0000000-0000-0000-0000-000000000602', '00000000-0000-0000-0000-00000000f901', 'fake-model-1', '[]'),
+  ('b0000000-0000-0000-0000-000000000001', 'b0000000-0000-0000-0000-000000000101', 'b0000000-0000-0000-0000-000000000201',
+   'b0000000-0000-0000-0000-000000000301', 2, 'batch', 'b0000000-0000-0000-0000-000000000601', '00000000-0000-0000-0000-00000000f901', 'fake-model-1', '[]');
+-- 그림자 분석(새 프롬프트를 나란히 돌린 결과). 영업사원에게는 보이지 않아야 한다.
+insert into ai.call_analysis (tenant_id, call_id, lead_id, transcript_id, summary, mode, is_current) values
+  ('a0000000-0000-0000-0000-000000000001', 'a0000000-0000-0000-0000-000000000201', 'a0000000-0000-0000-0000-000000000101', 'a0000000-0000-0000-0000-000000000301', 'A1 그림자 요약', 'shadow', false);
+-- 모델 배치 기록: 워커가 쓰고 리더 이상이 본다.
+insert into ai.model_batch (tenant_id, task_key, provider, external_id, items) values
+  ('a0000000-0000-0000-0000-000000000001', 'call.points', 'fake', 'batch_a1', '[{"call_id": "a0000000-0000-0000-0000-000000000201"}]'),
+  ('b0000000-0000-0000-0000-000000000001', 'call.points', 'fake', 'batch_b1', '[{"call_id": "b0000000-0000-0000-0000-000000000201"}]');
+-- 확인 카드는 시스템만 만든다(트리거). 슈퍼유저 세션에도 컨텍스트가 필요하다.
+begin;
+select pg_temp.enter('a0000000-0000-0000-0000-000000000001', null, 'system');
+insert into ai.confirmation_card (tenant_id, call_id, lead_id, rank, kind, item_key, probability, evidence) values
+  ('a0000000-0000-0000-0000-000000000001', 'a0000000-0000-0000-0000-000000000201', 'a0000000-0000-0000-0000-000000000101',
+   1, 'decision', 'callback_requested', 0.6, '[{"from_seq": 0, "to_seq": 0}]'),
+  ('a0000000-0000-0000-0000-000000000001', 'a0000000-0000-0000-0000-000000000202', 'a0000000-0000-0000-0000-000000000102',
+   1, 'decision', 'callback_requested', 0.6, '[{"from_seq": 0, "to_seq": 0}]');
+commit;
+begin;
+select pg_temp.enter('b0000000-0000-0000-0000-000000000001', null, 'system');
+insert into ai.confirmation_card (tenant_id, call_id, lead_id, rank, kind, item_key, probability, evidence) values
+  ('b0000000-0000-0000-0000-000000000001', 'b0000000-0000-0000-0000-000000000201', 'b0000000-0000-0000-0000-000000000101',
+   1, 'decision', 'callback_requested', 0.6, '[{"from_seq": 0, "to_seq": 0}]');
+commit;
+insert into ai.brief_feedback (tenant_id, brief_id, lead_id, membership_id, target, helpful)
+select b.tenant_id, b.id, b.lead_id, l.assigned_membership_id, 'cell:situation', true
+from ai.brief b join core.lead l on l.tenant_id = b.tenant_id and l.id = b.lead_id;
 
 insert into ai.gold_label (tenant_id, question_key, subject_type, subject_id, label, source, split) values
   ('a0000000-0000-0000-0000-000000000001', 'call.outcome', 'call', 'a0000000-0000-0000-0000-000000000201', '"positive"', 'review', 'calibration'),
@@ -193,13 +248,112 @@ end $$;
 rollback;
 
 -- ---------------------------------------------------------------------------
+-- 1-1. 서명된 컨텍스트: 위조, 변조, 재사용, 세션 잔류는 모두 0행이다.
+-- ---------------------------------------------------------------------------
+create temp table ctx_saved (token text);
+grant select on ctx_saved to public;
+
+-- 서명 없는 값, 형식만 맞춘 가짜 서명
+begin;
+set local role t_api;
+set local app.ctx = 'v1.1.b0000000-0000-0000-0000-000000000001..admin.0000000000000000000000000000000000000000000000000000000000000000';
+do $$
+begin
+  if pg_temp.count_where('true') <> 0 then raise exception '가짜 서명으로 행이 보임'; end if;
+end $$;
+-- 예전 방식의 값은 아무 효과가 없다.
+set local app.tenant_id = 'b0000000-0000-0000-0000-000000000001';
+set local app.role = 'admin';
+do $$
+begin
+  if pg_temp.count_where('true') <> 0 then raise exception '서명 없는 예전 컨텍스트로 행이 보임'; end if;
+end $$;
+rollback;
+
+-- 역할 칸만 바꾼 값(영업사원 서명에 admin을 적음)
+begin;
+set local role t_api;
+select pg_temp.enter('a0000000-0000-0000-0000-000000000001', 'a0000000-0000-0000-0000-0000000000a1', 'rep');
+do $$
+declare v text := current_setting('app.ctx');
+begin
+  if (select count(*) from core.lead) <> 1 then raise exception '정상 서명의 영업사원이 본인 문의를 못 봄'; end if;
+  perform set_config('app.ctx', replace(v, '.rep.', '.admin.'), true);
+  if pg_temp.count_where('true') <> 0 then raise exception '역할을 바꾼 서명으로 행이 보임'; end if;
+  perform set_config('app.ctx', replace(v, 'a0000000-0000-0000-0000-0000000000a1', 'a0000000-0000-0000-0000-0000000000a2'), true);
+  if pg_temp.count_where('true') <> 0 then raise exception '구성원을 바꾼 서명으로 행이 보임'; end if;
+end $$;
+rollback;
+
+-- 다른 거래의 값을 다시 쓰기
+begin;
+select pg_temp.enter('a0000000-0000-0000-0000-000000000001', 'a0000000-0000-0000-0000-0000000000a3', 'leader');
+insert into ctx_saved select current_setting('app.ctx');
+commit;
+begin;
+set local role t_api;
+do $$
+begin
+  perform set_config('app.ctx', (select token from ctx_saved), true);
+  if pg_temp.count_where('true') <> 0 then raise exception '지난 거래의 서명을 다시 써서 행이 보임'; end if;
+end $$;
+rollback;
+
+-- 세션 단위로 잘못 넣은 값은 다음 거래에 새지 않는다(트랜잭션 모드 연결 풀의 실수).
+begin;
+select set_config('app.ctx', pg_temp.ctx_token('a0000000-0000-0000-0000-000000000001', 'a0000000-0000-0000-0000-0000000000a3', 'leader'), false);
+commit;
+begin;
+set local role t_api;
+do $$
+begin
+  if current_setting('app.ctx', true) is null then raise exception '시험 준비 실패: 세션 값이 없음'; end if;
+  if pg_temp.count_where('true') <> 0 then raise exception '세션에 남은 서명이 다음 거래에서 통함'; end if;
+end $$;
+rollback;
+reset app.ctx;
+
+-- 폐기한 키와 없는 키
+insert into app.context_key (id, secret) values (2, ext.gen_random_bytes(32));
+begin;
+set local role t_api;
+do $$
+begin
+  perform set_config('app.ctx', pg_temp.ctx_token('a0000000-0000-0000-0000-000000000001', null, 'leader', 2), true);
+  if (select count(*) from core.lead) <> 2 then raise exception '새 키로 서명한 값이 통하지 않음'; end if;
+end $$;
+rollback;
+update app.context_key set retired_at = now() where id = 2;
+begin;
+set local role t_api;
+do $$
+begin
+  perform set_config('app.ctx', pg_temp.ctx_token('a0000000-0000-0000-0000-000000000001', null, 'leader', 2), true);
+  if pg_temp.count_where('true') <> 0 then raise exception '폐기한 키의 서명으로 행이 보임'; end if;
+  perform set_config('app.ctx', replace(pg_temp.ctx_token('a0000000-0000-0000-0000-000000000001', null, 'leader'), 'v1.1.', 'v1.7.'), true);
+  if pg_temp.count_where('true') <> 0 then raise exception '없는 키 번호로 행이 보임'; end if;
+end $$;
+rollback;
+
+-- 응용 역할은 서명 키를 읽을 수 없다.
+begin;
+set local role t_api;
+do $$
+begin
+  begin
+    perform 1 from app.context_key;
+    raise exception 'API 역할이 서명 키를 읽음';
+  exception when insufficient_privilege then null;
+  end;
+end $$;
+rollback;
+
+-- ---------------------------------------------------------------------------
 -- 2. A사 리더: A사 데이터는 보이고 B사 데이터는 어느 테이블에서도 보이지 않는다.
 -- ---------------------------------------------------------------------------
 begin;
 set local role t_api;
-set local app.tenant_id = 'a0000000-0000-0000-0000-000000000001';
-set local app.membership_id = 'a0000000-0000-0000-0000-0000000000a3';
-set local app.role = 'leader';
+select pg_temp.enter('a0000000-0000-0000-0000-000000000001', 'a0000000-0000-0000-0000-0000000000a3', 'leader');
 do $$
 declare n bigint;
 begin
@@ -212,6 +366,10 @@ begin
   if n <> 2 then raise exception 'A사 리더가 보는 전사본 수가 2가 아님: %', n; end if;
   select count(*) into n from kb.proposal;
   if n <> 1 then raise exception 'A사 리더가 보는 개선안 수가 1이 아님: %', n; end if;
+  select count(*) into n from ai.call_analysis where mode = 'shadow';
+  if n <> 1 then raise exception 'A사 리더가 그림자 분석을 못 봄: %', n; end if;
+  select count(*) into n from ai.model_batch;
+  if n <> 1 then raise exception 'A사 리더가 보는 모델 배치 수가 1이 아님: %', n; end if;
   select count(*) into n from platform.tenant;
   if n <> 1 then raise exception 'API 역할이 다른 고객사의 정보를 봄: %', n; end if;
 end $$;
@@ -275,10 +433,9 @@ rollback;
 -- 수신 경로: 다른 고객사가 쓰는 식별자는 가져올 수 없다.
 begin;
 set local role t_api;
-set local app.tenant_id = 'b0000000-0000-0000-0000-000000000001';
-set local app.role = 'admin';
+select pg_temp.enter('b0000000-0000-0000-0000-000000000001', null, 'admin');
 select platform.register_source_route('meta_leadgen', 'page9:form9', 'b0000000-0000-0000-0000-00000000f001');
-set local app.tenant_id = 'a0000000-0000-0000-0000-000000000001';
+select pg_temp.enter('a0000000-0000-0000-0000-000000000001', null, 'admin');
 do $$
 begin
   begin
@@ -292,8 +449,7 @@ rollback;
 -- 수신 경로: 다른 고객사의 유입 경로를 가리킬 수 없다.
 begin;
 set local role t_api;
-set local app.tenant_id = 'a0000000-0000-0000-0000-000000000001';
-set local app.role = 'admin';
+select pg_temp.enter('a0000000-0000-0000-0000-000000000001', null, 'admin');
 do $$
 begin
   begin
@@ -334,23 +490,23 @@ end $$;
 -- ---------------------------------------------------------------------------
 begin;
 set local role t_api;
-set local app.tenant_id = 'a0000000-0000-0000-0000-000000000001';
-set local app.membership_id = 'a0000000-0000-0000-0000-0000000000a1';
-set local app.role = 'rep';
+select pg_temp.enter('a0000000-0000-0000-0000-000000000001', 'a0000000-0000-0000-0000-0000000000a1', 'rep');
 do $$
 declare n bigint; t text;
 begin
   foreach t in array array[
     'core.lead', 'core.contact', 'core.call', 'core.recording_upload', 'core.transcript',
     'core.follow_up', 'core.lead_assignment', 'core.rep_daily_stats',
-    'ai.call_analysis', 'ai.judgment', 'ai.observation', 'ai.brief']
+    'ai.call_analysis', 'ai.judgment', 'ai.observation', 'ai.brief', 'ai.customer_card',
+    'ai.next_point', 'ai.confirmation_card', 'ai.brief_feedback']
   loop
     execute format('select count(*) from %s', t) into n;
     if n <> 1 then raise exception '영업사원 1이 % 에서 보는 행 수가 1이 아님: %', t, n; end if;
   end loop;
 
   foreach t in array array['kb.proposal', 'kb.experiment', 'ai.run', 'ai.gold_label', 'ai.calibration',
-                           'ai.label_pass', 'ai.chat_session', 'core.audit_log', 'core.outbox_event']
+                           'ai.judge_pass', 'ai.concept_mention', 'ai.chat_session', 'core.audit_log',
+                           'ai.stage_run', 'ai.decision', 'ai.prompt_block', 'ai.model_batch']
   loop
     execute format('select count(*) from %s', t) into n;
     if n <> 0 then raise exception '영업사원이 % 를 볼 수 있음: %', t, n; end if;
@@ -394,6 +550,32 @@ begin
   exception when insufficient_privilege then null;
   end;
 
+  -- 카드 사실은 보이는 문의의 그 연락처에 대해서만 고친다.
+  insert into ai.correction (tenant_id, target_type, target_id, lead_id, field, after, membership_id)
+  values ('a0000000-0000-0000-0000-000000000001', 'card_fact', 'a0000000-0000-0000-0000-000000000c01',
+          'a0000000-0000-0000-0000-000000000101', 'budget', '{"value": 300}', 'a0000000-0000-0000-0000-0000000000a1');
+  begin
+    insert into ai.correction (tenant_id, target_type, target_id, lead_id, field, after, membership_id)
+    values ('a0000000-0000-0000-0000-000000000001', 'card_fact', 'a0000000-0000-0000-0000-000000000c02',
+            'a0000000-0000-0000-0000-000000000101', 'budget', '{"value": 1}', 'a0000000-0000-0000-0000-0000000000a1');
+    raise exception '영업사원이 남의 연락처 카드를 고칠 수 있음(연락처 불일치)';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    insert into ai.correction (tenant_id, target_type, target_id, lead_id, field, after, membership_id)
+    values ('a0000000-0000-0000-0000-000000000001', 'card_fact', 'a0000000-0000-0000-0000-000000000c02',
+            'a0000000-0000-0000-0000-000000000102', 'budget', '{"value": 1}', 'a0000000-0000-0000-0000-0000000000a1');
+    raise exception '영업사원이 남의 문의로 카드를 고칠 수 있음';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    insert into ai.customer_card (tenant_id, contact_id, card, content_hash)
+    values ('a0000000-0000-0000-0000-000000000001', 'a0000000-0000-0000-0000-000000000c01', '{}', '\x00')
+    on conflict (tenant_id, contact_id) do update set card = excluded.card;
+    raise exception '영업사원이 카드를 직접 쓸 수 있음';
+  exception when insufficient_privilege then null;
+  end;
+
   -- 본인 통화의 결과를 사람 판단으로 고치는 것은 된다.
   insert into ai.judgment (tenant_id, subject_type, subject_id, lead_id, question_key, question_version, answer, decided_by, is_current)
   values ('a0000000-0000-0000-0000-000000000001', 'call', 'a0000000-0000-0000-0000-000000000201',
@@ -402,7 +584,7 @@ begin
   begin
     insert into ai.judgment (tenant_id, subject_type, subject_id, lead_id, question_key, question_version, answer, decided_by, is_current)
     values ('a0000000-0000-0000-0000-000000000001', 'call', 'a0000000-0000-0000-0000-000000000201',
-            'a0000000-0000-0000-0000-000000000101', 'call.outcome', 1, '"purchased"', 'jev', false);
+            'a0000000-0000-0000-0000-000000000101', 'call.outcome', 1, '"purchased"', 'llm', false);
     raise exception '영업사원이 AI 판단을 직접 넣을 수 있음';
   exception when insufficient_privilege then null;
   end;
@@ -414,15 +596,14 @@ rollback;
 -- ---------------------------------------------------------------------------
 begin;
 set local role t_api;
-set local app.tenant_id = 'a0000000-0000-0000-0000-000000000001';
-set local app.role = 'operator_config';
+select pg_temp.enter('a0000000-0000-0000-0000-000000000001', null, 'operator_config');
 do $$
 declare n bigint; t text;
 begin
   select count(*) into n from core.lead_source;
   if n <> 1 then raise exception '설정 운영자가 유입 경로를 못 봄'; end if;
   foreach t in array array['core.lead', 'core.contact', 'core.call', 'core.transcript',
-                           'ai.call_analysis', 'ai.brief', 'ai.judgment']
+                           'ai.call_analysis', 'ai.brief', 'ai.judgment', 'ai.next_point', 'ai.confirmation_card']
   loop
     execute format('select count(*) from %s', t) into n;
     if n <> 0 then raise exception '설정 운영자가 % 를 볼 수 있음: %', t, n; end if;
@@ -436,9 +617,7 @@ rollback;
 -- ---------------------------------------------------------------------------
 begin;
 set local role t_chat;
-set local app.tenant_id = 'a0000000-0000-0000-0000-000000000001';
-set local app.membership_id = 'a0000000-0000-0000-0000-0000000000a3';
-set local app.role = 'leader';
+select pg_temp.enter('a0000000-0000-0000-0000-000000000001', 'a0000000-0000-0000-0000-0000000000a3', 'leader');
 do $$
 declare n bigint;
 begin
@@ -450,8 +629,8 @@ begin
   if n <> 2 then raise exception '분석 뷰의 성과 행 수가 2가 아님: %', n; end if;
 
   begin
-    perform set_config('app.tenant_id', 'b0000000-0000-0000-0000-000000000001', true);
-    raise exception '분석 역할이 컨텍스트를 바꿀 수 있음';
+    perform set_config('app.ctx', 'x', true);
+    raise exception '분석 역할이 set_config를 실행할 수 있음';
   exception when insufficient_privilege then null;
   end;
   begin
@@ -464,6 +643,19 @@ begin
     raise exception '분석 역할이 고객사 목록을 읽을 수 있음';
   exception when insufficient_privilege then null;
   end;
+end $$;
+rollback;
+
+-- 분석 역할이 SET 문장으로 다른 고객사를 적어도(재현한 우회 경로) 서명이 없어 아무것도 보이지 않는다.
+begin;
+set local role t_chat;
+select pg_temp.enter('a0000000-0000-0000-0000-000000000001', 'a0000000-0000-0000-0000-0000000000a3', 'leader');
+set local app.ctx = 'v1.1.b0000000-0000-0000-0000-000000000001..leader.0000000000000000000000000000000000000000000000000000000000000000';
+do $$
+declare n bigint;
+begin
+  select count(*) into n from analytics.lead_facts;
+  if n <> 0 then raise exception '분석 역할이 SET으로 다른 고객사의 행을 봄: %', n; end if;
 end $$;
 rollback;
 
@@ -522,7 +714,7 @@ end $$;
 -- 틀 질문은 한 통화에 항목마다 판단을 하나씩 가진다. 같은 항목의 현재 판단은 하나뿐이다.
 begin;
 insert into ai.judgment (tenant_id, subject_type, subject_id, lead_id, question_key, question_version, param_key, answer, decided_by) values
-  ('a0000000-0000-0000-0000-000000000001', 'call', 'a0000000-0000-0000-0000-000000000201', 'a0000000-0000-0000-0000-000000000101', 'concept.objection', 1, 'price_too_high', 'true', 'jev'),
+  ('a0000000-0000-0000-0000-000000000001', 'call', 'a0000000-0000-0000-0000-000000000201', 'a0000000-0000-0000-0000-000000000101', 'concept.objection', 1, 'price_too_high', 'true', 'llm'),
   ('a0000000-0000-0000-0000-000000000001', 'call', 'a0000000-0000-0000-0000-000000000201', 'a0000000-0000-0000-0000-000000000101', 'concept.objection', 1, 'no_time', 'false', 'llm');
 do $$
 begin
@@ -531,6 +723,27 @@ begin
       ('a0000000-0000-0000-0000-000000000001', 'call', 'a0000000-0000-0000-0000-000000000201', 'a0000000-0000-0000-0000-000000000101', 'concept.objection', 1, 'price_too_high', 'false', 'llm');
     raise exception '같은 항목에 현재 판단이 둘 생김';
   exception when unique_violation then null;
+  end;
+  -- 통화의 Jev 1차 판단은 판단 문서(ai.judge_pass)에만 있다. 항목마다 행을 만들 수 없다.
+  begin
+    insert into ai.judgment (tenant_id, subject_type, subject_id, lead_id, question_key, question_version, param_key, answer, decided_by, is_current) values
+      ('a0000000-0000-0000-0000-000000000001', 'call', 'a0000000-0000-0000-0000-000000000201', 'a0000000-0000-0000-0000-000000000101', 'concept.objection', 1, 'no_time', 'false', 'jev', false);
+    raise exception '통화의 Jev 판단이 항목 행으로 들어감';
+  exception when check_violation then null;
+  end;
+  -- 같은 전사본에 같은 판단 묶음은 한 번만 부른다.
+  begin
+    insert into ai.judge_pass (tenant_id, call_id, lead_id, transcript_id, question_set_id, model_version, results, is_current) values
+      ('a0000000-0000-0000-0000-000000000001', 'a0000000-0000-0000-0000-000000000201', 'a0000000-0000-0000-0000-000000000101', 'a0000000-0000-0000-0000-000000000301', '00000000-0000-0000-0000-00000000a5e1', 'judge-model-2026-01-01', '{}', false);
+    raise exception '같은 요청의 판단 문서가 둘 생김';
+  exception when unique_violation then null;
+  end;
+  -- Jev가 낸 관찰은 근거 문서를 가리켜야 한다.
+  begin
+    insert into ai.observation (tenant_id, call_id, lead_id, concept_id, transcript_id, source, is_current) values
+      ('a0000000-0000-0000-0000-000000000001', 'a0000000-0000-0000-0000-000000000201', 'a0000000-0000-0000-0000-000000000101', 'a0000000-0000-0000-0000-0000000000c1', 'a0000000-0000-0000-0000-000000000301', 'jev', false);
+    raise exception '근거 문서 없는 Jev 관찰이 들어감';
+  exception when check_violation then null;
   end;
 end $$;
 rollback;

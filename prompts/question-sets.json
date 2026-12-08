@@ -1,0 +1,10 @@
+{
+  "call.scan": {
+    "tier": "judge",
+    "questions": ["callback_requested", "dnc_requested", "purchase_intent", "declined", "other_person", "concept.present", "playbook.covered"]
+  },
+  "call.gate_b": {
+    "tier": "judge",
+    "questions": ["conversation", "callback_requested", "dnc_requested", "other_person"]
+  }
+}

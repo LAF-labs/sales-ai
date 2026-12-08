@@ -116,17 +116,65 @@ begin
     return next;
   end if;
 
-  -- 9. 소유자 권한으로 도는 함수(SECURITY DEFINER)는 분석 역할이 실행할 수 없어야 한다
+  -- 9. 소유자 권한으로 도는 함수(SECURITY DEFINER)는 분석 역할이 실행할 수 없어야 한다.
+  --    예외는 app.tenant_id() 하나다. 서명을 검사해 고객사 id만 돌려주고, 모든 정책이 이 함수를 부르므로
+  --    분석 역할도 실행 권한이 있어야 뷰를 읽을 수 있다.
   for t in
     select n.nspname, p.proname, p.oid
     from pg_proc p join pg_namespace n on n.oid = p.pronamespace
     where p.prosecdef and n.nspname in ('app', 'platform', 'core', 'ai', 'kb', 'intake', 'analytics')
+      and p.oid <> 'app.tenant_id()'::regprocedure
   loop
     if has_function_privilege('app_analytics', t.oid, 'execute') then
       problem := format('%I.%I: app_analytics가 SECURITY DEFINER 함수를 실행할 수 있음', t.nspname, t.proname);
       return next;
     end if;
   end loop;
+
+  -- 10. 비밀값(컨텍스트 서명 키, 결정 난수의 고객사 비밀값)은 어떤 응용 역할도 읽을 수 없어야 한다
+  for t in
+    select s.tbl, r.role
+    from unnest(array['app.context_key', 'app.tenant_seed']) as s(tbl)
+    cross join unnest(array['app_rw', 'app_analytics', 'app_platform', 'app_maint', 'app_dispatch', 'app_aggregate']) as r(role)
+    where to_regclass(s.tbl) is not null
+  loop
+    if has_table_privilege(t.role, t.tbl, 'select') then
+      problem := format('%s를 %s가 읽을 수 있음', t.tbl, t.role);
+      return next;
+    end if;
+  end loop;
+
+  -- 11. 확장 함수(ext 스키마)는 소유자만 쓴다. 응용 역할이 hmac 등을 직접 부를 이유가 없다
+  if has_schema_privilege('app_rw', 'ext', 'usage') or has_schema_privilege('app_analytics', 'ext', 'usage') then
+    problem := 'ext 스키마가 응용 역할에 열려 있음';
+    return next;
+  end if;
+
+  -- 12. 집계 전용 역할(app_aggregate)은 집계 함수의 소유자일 뿐이다: 로그인 없음, 구성원 없음, 소유한 테이블 없음,
+  --     소유한 함수는 platform.refresh_industry_priors 하나. 응용과 분석 역할은 그 함수를 부를 수 없다.
+  if exists (select 1 from pg_roles where rolname = 'app_aggregate' and rolcanlogin)
+     or exists (select 1 from pg_auth_members m join pg_roles r on r.oid = m.roleid where r.rolname = 'app_aggregate') then
+    problem := 'app_aggregate에 로그인이나 구성원이 있음';
+    return next;
+  end if;
+  if exists (select 1 from pg_class c join pg_roles r on r.oid = c.relowner where r.rolname = 'app_aggregate')
+     or exists (select 1 from pg_proc p join pg_roles r on r.oid = p.proowner
+                where r.rolname = 'app_aggregate' and p.oid <> to_regprocedure('platform.refresh_industry_priors(date)')) then
+    problem := 'app_aggregate가 집계 함수 밖의 객체를 소유함';
+    return next;
+  end if;
+  if to_regprocedure('platform.refresh_industry_priors(date)') is not null
+     and (has_function_privilege('app_rw', 'platform.refresh_industry_priors(date)', 'execute')
+          or has_function_privilege('app_analytics', 'platform.refresh_industry_priors(date)', 'execute')) then
+    problem := '응용 또는 분석 역할이 업종 집계 함수를 부를 수 있음';
+    return next;
+  end if;
+  -- 13. 업종 초기값 표에는 고객사를 가리키는 칸이 없다
+  if exists (select 1 from pg_attribute a where a.attrelid = to_regclass('platform.industry_prior')
+             and a.attname = 'tenant_id' and not a.attisdropped) then
+    problem := 'platform.industry_prior에 tenant_id가 있음';
+    return next;
+  end if;
 end $$;
 
 -- 월별 분할 조각 만들기(감사 기록, 모델 호출 기록).

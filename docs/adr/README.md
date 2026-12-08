@@ -10,3 +10,6 @@
 | [0004](0004-ai-recommends-humans-confirm.md) | AI는 권장하고 사람이 확정한다 | 채택 |
 | [0005](0005-stack.md) | 기술 선택 | 제안 |
 | [0006](0006-industry-aggregate-priors.md) | 업종 집계 초기값: 고객사 사이에는 집계 숫자만 건넌다 | 채택 |
+| [0007](0007-signed-context-and-query-gate.md) | 고객사 컨텍스트는 서명해서 거래에 묶고, 모델이 쓴 SQL은 파서 관문을 거친다 | 채택 |
+| [0008](0008-judge-pass-and-customer-card.md) | 판단은 통화당 문서 하나로 두고, 고객 카드는 연락처에 붙여 고객사 안에서 승계한다 | 채택 |
+| [0009](0009-prompt-registry-files.md) | 프롬프트, 판단 질문, 업종 팩은 레포의 파일이 원본이고, 등록기가 고칠 수 없는 버전으로 넣는다 | 채택 |
